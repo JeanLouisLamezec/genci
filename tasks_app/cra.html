@@ -8715,6 +8715,21 @@ function unitFactor() { return S.unit === 'jours' ? S.hoursPerDay : 1; }
 function unitLabel() { return S.unit === 'jours' ? 'jours' : 'heures'; }
 function unitAbbreviation() { return S.unit === 'jours' ? 'j' : 'h'; }
 function inputStepQty() { return TaskFlowTimeSettings.inputStep(S.unit); }
+
+// Les flèches sont des contrôles de saisie guidée : elles rejoignent d'abord
+// le multiple du pas le plus proche dans la direction demandée, sans altérer
+// la saisie libre au clavier. Ex. 0,73 j → 0,75 j (haut) ou 0,5 j (bas).
+function nextInputStepQty(value, direction) {
+  const step = inputStepQty();
+  const current = Number.isFinite(value) ? Math.max(0, value) : 0;
+  const scaled = current / step;
+  const rounded = Math.round(scaled);
+  const isOnStep = Math.abs(scaled - rounded) < 1e-8;
+  const nextStepIndex = direction > 0
+    ? (isOnStep ? rounded + 1 : Math.ceil(scaled))
+    : (isOnStep ? rounded - 1 : Math.floor(scaled));
+  return Math.max(0, Math.round(nextStepIndex * step * 100) / 100);
+}
 function hoursToQty(h) { const q = h / unitFactor(); return Math.round(q * 100) / 100; }
 
 // Les nombres métier restent des Number JavaScript, mais l'interface CRA est
@@ -9914,11 +9929,10 @@ function bindCraDynamicActions(container) {
 
       event.preventDefault();
       event.stopPropagation();
-      // La valeur locale est mise à jour avant l'appel réseau : plusieurs clics
-      // consécutifs composent bien 0,25 → 0,50 → 0,75 sans créer de lignes
-      // intermédiaires. setCell coalesce ensuite l'écriture Grist.
+      // La valeur locale rejoint le cran suivant ou précédent avant l'appel
+      // réseau. setCell coalesce ensuite plusieurs clics en une écriture Grist.
       const current = parseFrenchDecimal(input.value);
-      const next = Math.max(0, Math.round(((current === null ? 0 : current) + direction * inputStepQty()) * 100) / 100);
+      const next = nextInputStepQty(current, direction);
       input.value = formatFrenchDecimal(next);
       setCell(taskId, dayMs, personId, input.value);
       return;
@@ -10490,10 +10504,20 @@ function applyDocumentTimeSettings(settings) {
 
 const timeSettingsUi = { open: false, busy: false, lastFocusedElement: null };
 
+function canManageCraSettings() {
+  return Boolean(S.currentUserActor && S.currentUserActor.isAdmin);
+}
+
+function requireCraSettingsAdmin() {
+  if (canManageCraSettings()) return true;
+  toast('Ces paramètres sont réservés aux administrateurs.', 'error');
+  return false;
+}
+
 function updateTimeSettingsButtonVisibility() {
   const button = document.getElementById('timeSettingsBtn');
   if (!button) return;
-  button.style.display = S.currentUserActor && S.currentUserActor.isAdmin ? '' : 'none';
+  button.style.display = canManageCraSettings() ? '' : 'none';
 }
 
 function closeTimeSettingsModal() {
@@ -10508,10 +10532,7 @@ function closeTimeSettingsModal() {
 
 async function openTimeSettingsModal() {
   if (timeSettingsUi.open || timeSettingsUi.busy) return;
-  if (!(S.currentUserActor && S.currentUserActor.isAdmin)) {
-    toast('Ces paramètres sont réservés aux administrateurs.', 'error');
-    return;
-  }
+  if (!requireCraSettingsAdmin()) return;
   const settings = await loadDocumentTimeSettings();
   timeSettingsUi.lastFocusedElement = document.activeElement;
   document.getElementById('timeSettingsHoursPerDay').value = formatFrenchDecimal(settings.hoursPerDay);
@@ -10525,6 +10546,7 @@ async function openTimeSettingsModal() {
 
 async function saveTimeSettings() {
   if (timeSettingsUi.busy) return;
+  if (!requireCraSettingsAdmin()) return;
   const error = document.getElementById('timeSettingsError');
   const saveButton = document.getElementById('timeSettingsSaveBtn');
   const hoursPerDay = parseFrenchDecimal(document.getElementById('timeSettingsHoursPerDay').value);
@@ -11061,7 +11083,7 @@ function updateCraExportSettingsButtonVisibility() {
   const button = document.getElementById('exportSettingsBtn');
   if (!button) return;
   // Confort d'interface : l'ACL de CRAExportSettings reste l'autorité réelle.
-  button.style.display = S.currentUserActor && S.currentUserActor.isAdmin ? '' : 'none';
+  button.style.display = canManageCraSettings() ? '' : 'none';
 }
 
 function renderCraExportSettingsColumns() {
@@ -11108,6 +11130,7 @@ function closeCraExportSettingsModal() {
 
 async function openCraExportSettingsModal() {
   if (craExportSettingsUi.open || craExportSettingsUi.busy) return;
+  if (!requireCraSettingsAdmin()) return;
   const error = document.getElementById('craExportSettingsError');
   try {
     const api = getCraExportSettingsApi();
@@ -11137,6 +11160,7 @@ async function openCraExportSettingsModal() {
 
 async function saveCraExportSettings() {
   if (craExportSettingsUi.busy) return;
+  if (!requireCraSettingsAdmin()) return;
   const error = document.getElementById('craExportSettingsError');
   const saveButton = document.getElementById('craExportSettingsSaveBtn');
   const api = getCraExportSettingsApi();
