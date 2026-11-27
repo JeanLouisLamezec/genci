@@ -316,4 +316,35 @@ describe('Member Planning Orchestrator - Scénarios métier', function() {
       return diagnostic.code === 'OVERCONSUMPTION';
     })).toBe(true);
   });
+
+  it('tolère les colonnes techniques optionnelles absentes pendant une migration', async function() {
+    var monday = new Date(Date.UTC(2026, 6, 20)).getTime() / 1000;
+    var capacities = { id: [1, 2, 3, 4, 5], membre: [1, 1, 1, 1, 1], date: [], capaciteTheorique: [7, 7, 7, 7, 7], capaciteDisponible: [7, 7, 7, 7, 7] };
+    for (var i = 0; i < 5; i++) capacities.date.push(monday + i * 86400);
+
+    var tables = {
+      Team: { id: [1], nom: ['Alice'] },
+      TaskAssignments: { id: [1], tache: [10], membre: [1], heuresAllouees: [7], dateDebut: [monday], dateFin: [monday + 4 * 86400] },
+      Tasks: { id: [10], titre: ['Tâche A'] },
+      TimeEntries: { id: [] },
+      Feuilles: { id: [] },
+      Disponibilites: { id: [] },
+      MemberDailyCapacities: capacities,
+      TaskFlowSettings: { id: [1] },
+      TaskFlow_Meta: { id: [] },
+      _grist_Tables: { id: [] },
+      _grist_Tables_column: { id: [] }
+    };
+    var mockGrist = {
+      docApi: {
+        fetchTable: function(name) { return Promise.resolve(tables[name] || { id: [] }); },
+        applyUserActions: function() { return Promise.resolve({ retValues: [] }); }
+      }
+    };
+
+    var result = await createMemberPlanningOrchestrator(mockGrist).previewMember(1, { todayIso: '2026-07-20' });
+
+    expect(result.success).toBe(true);
+    expect(result.code).not.toBe('PREVIEW_ERROR');
+  });
 });

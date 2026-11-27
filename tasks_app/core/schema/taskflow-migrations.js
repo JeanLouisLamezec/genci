@@ -19,6 +19,7 @@
  * Version 10: Faits journaliers d'indisponibilité et index de couverture
  * Version 11: Projection formulée des capacités quotidiennes
  * Version 12: Configuration documentaire des exports CRA
+ * Version 13: Configuration centralisée des unités et de la journée de travail
  * ============================================================================ */
 
 (function (global) {
@@ -1145,6 +1146,105 @@
     }
 
     // ========================================================================
+    // MIGRATION V12 → V13 — Convention documentaire des unités de temps
+    // ========================================================================
+
+    async function migrateToV13(grist, metadata, options) {
+        log('Migration v12 → v13: document-time-settings-v13');
+
+        var docApi = getDocApi(grist);
+        var existingTables = metadata.tablesByName || {};
+        var existingColumns = metadata.columnsByKey || {};
+        var columns = [
+            { id: 'heuresParJour', type: 'Numeric', isFormula: false },
+            { id: 'uniteAffichageDefaut', type: 'Choice', isFormula: false },
+            { id: 'revision', type: 'Int', isFormula: false },
+            { id: 'updatedAt', type: 'DateTime', isFormula: false },
+            { id: 'updatedBy', type: 'Int', isFormula: false }
+        ];
+        var actions = [];
+        var actionsExecuted = 0;
+
+        if (!existingTables.TaskFlowSettings) {
+            actions.push(['AddTable', 'TaskFlowSettings', columns]);
+        } else {
+            for (var i = 0; i < columns.length; i++) {
+                var column = columns[i];
+                if (!existingColumns['TaskFlowSettings.' + column.id]) {
+                    actions.push(['AddColumn', 'TaskFlowSettings', column.id, {
+                        type: column.type,
+                        isFormula: false
+                    }]);
+                }
+            }
+        }
+
+        if (actions.length > 0) {
+            await docApi.applyUserActions(actions);
+            actionsExecuted += actions.length;
+        }
+
+        // Toujours relire après la création de table : on ne dépend pas de la
+        // possibilité (variable selon la version de Grist) d'ajouter une ligne
+        // dans une table créée dans le même lot d'actions.
+        var settings = columnarToRows(await docApi.fetchTable('TaskFlowSettings'));
+        if (settings.length === 0) {
+            await docApi.applyUserActions([['AddRecord', 'TaskFlowSettings', null, {
+                heuresParJour: 7,
+                uniteAffichageDefaut: 'heures',
+                revision: 1,
+                updatedAt: (options && options.nowUnixSeconds) || Math.floor(Date.now() / 1000)
+            }]]);
+            actionsExecuted += 1;
+        }
+
+        // Les 35 h étaient la valeur implicite de plein temps avant v13. Les
+        // convertir en absence de dérogation permet aux temps pleins de suivre
+        // immédiatement tout futur changement global (7 h → 8 h, par exemple).
+        // Toute autre valeur, y compris 0, reste une dérogation individuelle.
+        var teamRows = [];
+        try {
+            teamRows = columnarToRows(await docApi.fetchTable('Team'));
+        } catch (error) {
+            teamRows = [];
+        }
+        var fullTimeRowIds = teamRows
+            .filter(function (member) { return Number(member.capaciteHebdo) === 35; })
+            .map(function (member) { return member.id; })
+            .filter(function (id) { return Number.isInteger(Number(id)); });
+        if (fullTimeRowIds.length > 0) {
+            var fullTimeActions = fullTimeRowIds.map(function (id) {
+                return ['UpdateRecord', 'Team', id, { capaciteHebdo: null }];
+            });
+            await docApi.applyUserActions(fullTimeActions);
+            actionsExecuted += fullTimeActions.length;
+        }
+
+        // La projection quotidienne suit désormais la ligne de configuration.
+        // On la force aussi sur un document partiellement migré v12.
+        var refreshedMetadata = await loadMigrationMetadata(grist);
+        var capacityFormula = SCHEMA && SCHEMA.formulas && SCHEMA.formulas.MemberDailyCapacities
+            ? SCHEMA.formulas.MemberDailyCapacities.capaciteTheorique
+            : null;
+        var capacityColumn = refreshedMetadata.columnsByKey['MemberDailyCapacities.capaciteTheorique'];
+        if (capacityFormula && capacityColumn && (!capacityColumn.isFormula || capacityColumn.formula !== capacityFormula)) {
+            await docApi.applyUserActions([['ModifyColumn', 'MemberDailyCapacities', 'capaciteTheorique', {
+                type: 'Numeric',
+                isFormula: true,
+                formula: capacityFormula
+            }]]);
+            actionsExecuted += 1;
+        }
+
+        return {
+            success: true,
+            message: 'Migration v13 appliquée',
+            actionsExecuted: actionsExecuted,
+            metadata: await loadMigrationMetadata(grist)
+        };
+    }
+
+    // ========================================================================
     // LISTE DES MIGRATIONS
     // ========================================================================
     
@@ -1214,6 +1314,12 @@
             name: 'cra-export-settings-v12',
             description: 'Ajout de la configuration documentaire des exports CRA',
             run: migrateToV12
+        },
+        {
+            version: 13,
+            name: 'document-time-settings-v13',
+            description: 'Centralisation de la journée de travail et de l’unité d’affichage',
+            run: migrateToV13
         }
     ];
 

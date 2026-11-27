@@ -36,6 +36,7 @@
         'TaskAssignments',
         'Disponibilites',
         'MemberDailyCapacities',
+        'TaskFlowSettings',
         'CRAExportSettings',
         'TaskFlow_Meta',
         'TaskFlowIdentityProbe',
@@ -170,6 +171,7 @@
                 UserFilters: (data.UserFilters || data.userFilters || []).slice(),
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
+                TaskFlowSettings: (data.TaskFlowSettings || data.taskFlowSettings || []).slice(),
                 CRAExportSettings: (data.CRAExportSettings || data.craExportSettings || []).slice(),
                 TaskFlow_Meta: (data.TaskFlow_Meta || data.taskFlowMeta || []).slice(),
                 TaskFlowIdentityProbe: (data.TaskFlowIdentityProbe || data.taskFlowIdentityProbe || []).slice(),
@@ -213,6 +215,7 @@
                 UserFilters: indexById(snapshot.tables.UserFilters),
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
+                TaskFlowSettings: indexById(snapshot.tables.TaskFlowSettings),
                 TaskFlow_Meta: indexById(snapshot.tables.TaskFlow_Meta),
                 TaskFlowIdentityProbe: indexById(snapshot.tables.TaskFlowIdentityProbe),
                 Competences: indexById(snapshot.tables.Competences),
@@ -892,7 +895,7 @@
         var proposed = mutation.proposed || {};
 
         if (table === 'Team' || table === 'Entites' || table === 'Programmes' || table === 'KanbanSteps' ||
-            table === 'CRAExportSettings' || table === 'TaskFlow_Meta' || table === 'Competences') {
+            table === 'TaskFlowSettings' || table === 'CRAExportSettings' || table === 'TaskFlow_Meta' || table === 'Competences') {
             return actorIsAdmin(snapshot)
                 ? allow('ADMIN')
                 : deny('ADMIN_REQUIRED', 'Cette operation est reservee aux administrateurs.');

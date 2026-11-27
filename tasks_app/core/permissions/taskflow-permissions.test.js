@@ -48,6 +48,7 @@ function fixture(actorMemberId = 1, overrides = {}) {
     ],
     Disponibilites: overrides.disponibilites || [],
     MemberDailyCapacities: overrides.memberDailyCapacities || [],
+    TaskFlowSettings: overrides.taskFlowSettings || [{ id: 1, heuresParJour: 7, uniteAffichageDefaut: 'heures' }],
     TaskFlow_Meta: overrides.taskFlowMeta || [{ id: 1, schemaVersion: 8 }],
     Competences: overrides.competences || [{ id: 1, nom: 'JavaScript' }]
   }, identity);
@@ -573,6 +574,20 @@ describe('TaskFlow permissions - tables de planification et techniques', () => {
       code: 'ADMIN_REQUIRED'
     });
     expect(authorize(fixture(1), ['UpdateRecord', 'Competences', 1, { nom: 'Sécurité' }]).allowed).toBe(true);
+  });
+
+  test('la configuration documentaire du temps est réservée aux administrateurs', () => {
+    expect(authorize(fixture(3), ['UpdateRecord', 'TaskFlowSettings', 1, { heuresParJour: 8 }])).toMatchObject({
+      allowed: false,
+      code: 'ADMIN_REQUIRED'
+    });
+    expect(authorize(fixture(1), ['UpdateRecord', 'TaskFlowSettings', 1, {
+      heuresParJour: 8,
+      uniteAffichageDefaut: 'jours'
+    }])).toMatchObject({
+      allowed: true,
+      code: 'BATCH_ALLOWED'
+    });
   });
 
   test('refuse les tables et types inconnus, et réserve le schéma aux administrateurs', () => {

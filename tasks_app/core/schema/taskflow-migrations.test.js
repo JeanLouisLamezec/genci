@@ -149,10 +149,10 @@ describe('TaskFlow Migrations - v1 → v2', () => {
     }
   });
   
-  test("Les migrations v5 à v12 restent en attente depuis v4", () => {
+  test("Les migrations v5 à v13 restent en attente depuis v4", () => {
     const currentVersion = 4;
     const pending = TaskFlowMigrations.getPendingMigrations(currentVersion);
-    expect(pending.map(migration => migration.version)).toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(pending.map(migration => migration.version)).toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13]);
   });
   
   test('Aucune donnée existante n\'est supprimée', async () => {
@@ -175,24 +175,25 @@ describe('TaskFlow Migrations - Runner', () => {
   
   test('getPendingMigrations respecte la version cible', () => {
     expect(TaskFlowMigrations.getPendingMigrations(1).map(migration => migration.version))
-      .toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      .toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(TaskFlowMigrations.getPendingMigrations(2).map(migration => migration.version))
-      .toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      .toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(TaskFlowMigrations.getPendingMigrations(3).map(migration => migration.version))
-      .toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      .toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(TaskFlowMigrations.getPendingMigrations(4).map(migration => migration.version))
-      .toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+      .toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(TaskFlowMigrations.getPendingMigrations(5).map(migration => migration.version))
-      .toEqual([6, 7, 8, 9, 10, 11, 12]);
+      .toEqual([6, 7, 8, 9, 10, 11, 12, 13]);
     expect(TaskFlowMigrations.getPendingMigrations(6).map(migration => migration.version))
-      .toEqual([7, 8, 9, 10, 11, 12]);
+      .toEqual([7, 8, 9, 10, 11, 12, 13]);
     expect(TaskFlowMigrations.getPendingMigrations(7).map(migration => migration.version))
-      .toEqual([8, 9, 10, 11, 12]);
-    expect(TaskFlowMigrations.getPendingMigrations(8).map(migration => migration.version)).toEqual([9, 10, 11, 12]);
-    expect(TaskFlowMigrations.getPendingMigrations(9).map(migration => migration.version)).toEqual([10, 11, 12]);
-    expect(TaskFlowMigrations.getPendingMigrations(10).map(migration => migration.version)).toEqual([11, 12]);
-    expect(TaskFlowMigrations.getPendingMigrations(11).map(migration => migration.version)).toEqual([12]);
-    expect(TaskFlowMigrations.getPendingMigrations(12)).toEqual([]);
+      .toEqual([8, 9, 10, 11, 12, 13]);
+    expect(TaskFlowMigrations.getPendingMigrations(8).map(migration => migration.version)).toEqual([9, 10, 11, 12, 13]);
+    expect(TaskFlowMigrations.getPendingMigrations(9).map(migration => migration.version)).toEqual([10, 11, 12, 13]);
+    expect(TaskFlowMigrations.getPendingMigrations(10).map(migration => migration.version)).toEqual([11, 12, 13]);
+    expect(TaskFlowMigrations.getPendingMigrations(11).map(migration => migration.version)).toEqual([12, 13]);
+    expect(TaskFlowMigrations.getPendingMigrations(12).map(migration => migration.version)).toEqual([13]);
+    expect(TaskFlowMigrations.getPendingMigrations(13)).toEqual([]);
   });
   
   test('runMigrations met à jour la version après chaque migration réussie', async () => {
@@ -210,16 +211,46 @@ describe('TaskFlow Migrations - Runner', () => {
     const result = await TaskFlowMigrations.runMigrations(mockGrist, 1);
     
     expect(result.success).toBe(true);
-    expect(result.finalVersion).toBe(12);
+    expect(result.finalVersion).toBe(13);
     
     const meta = await mockGrist.fetchTable('TaskFlow_Meta');
-    expect(meta.schemaVersion[0]).toBe(12);
-    expect(meta.lastMigration[0]).toBe('cra-export-settings-v12');
+    expect(meta.schemaVersion[0]).toBe(13);
+    expect(meta.lastMigration[0]).toBe('document-time-settings-v13');
     expect(mockGrist.hasColumn('Team', 'estAdmin')).toBe(true);
     expect(mockGrist.hasTable('UserFilters')).toBe(true);
     expect(mockGrist.hasTable('TaskFlowIdentityProbe')).toBe(true);
     expect(mockGrist.hasTable('MemberCapacityCoverage')).toBe(true);
     expect(mockGrist.hasTable('CRAExportSettings')).toBe(true);
+    expect(mockGrist.hasTable('TaskFlowSettings')).toBe(true);
+  });
+
+  test('v13 crée le réglage singleton, centralise la formule et préserve les dérogations', async () => {
+    const mockGrist = createMockGrist({
+      initialData: {
+        TaskFlow_Meta: [{ id: 1, schemaVersion: 12 }],
+        Team: [
+          { id: 1, nom: 'Temps plein historique', capaciteHebdo: 35 },
+          { id: 2, nom: 'Temps partiel', capaciteHebdo: 28 },
+          { id: 3, nom: 'Capacité nulle', capaciteHebdo: 0 }
+        ],
+        MemberDailyCapacities: [{ id: 1, membre: 1, date: 1791763200, capaciteTheorique: null }]
+      }
+    });
+    const metadata = await TaskFlowMigrations.loadMigrationMetadata(mockGrist);
+    const v13 = TaskFlowMigrations.MIGRATIONS.find(migration => migration.version === 13);
+    await v13.run(mockGrist, metadata, { nowUnixSeconds: 1000 });
+
+    const settings = await mockGrist.fetchTable('TaskFlowSettings');
+    const team = await mockGrist.fetchTable('Team');
+    const columns = await mockGrist.fetchTable('_grist_Tables_column');
+    const formulaColumn = columns.formula.find((formula, index) =>
+      columns.colId[index] === 'capaciteTheorique' && formula.includes('TaskFlowSettings')
+    );
+
+    expect(settings.heuresParJour).toEqual([7]);
+    expect(settings.uniteAffichageDefaut).toEqual(['heures']);
+    expect(team.capaciteHebdo).toEqual([null, 28, 0]);
+    expect(formulaColumn).toContain('TaskFlowSettings.lookupOne()');
   });
 
   test('La migration v10 ajoute les fondations quotidiennes sans toucher aux plages historiques', async () => {
@@ -560,9 +591,9 @@ describe('TaskFlow Migrations - v3 → v4', () => {
     expect(result2.actionsExecuted).toBe(0);
   });
   
-  test('getPendingMigrations retourne v4 à v12 depuis v3', () => {
+  test('getPendingMigrations retourne v4 à v13 depuis v3', () => {
     const pending = TaskFlowMigrations.getPendingMigrations(3);
-    expect(pending.length).toBe(9);
+    expect(pending.length).toBe(10);
     expect(pending[0].version).toBe(4);
     expect(pending[0].name).toBe('timesheet-validation-foundation-v4');
     expect(pending[1].version).toBe(5);
@@ -581,16 +612,18 @@ describe('TaskFlow Migrations - v3 → v4', () => {
     expect(pending[7].name).toBe('formula-driven-member-daily-capacities-v11');
     expect(pending[8].version).toBe(12);
     expect(pending[8].name).toBe('cra-export-settings-v12');
+    expect(pending[9].version).toBe(13);
+    expect(pending[9].name).toBe('document-time-settings-v13');
   });
   
-  test('getPendingMigrations retourne v3 à v12 depuis v2', () => {
+  test('getPendingMigrations retourne v3 à v13 depuis v2', () => {
     const pending = TaskFlowMigrations.getPendingMigrations(2);
-    expect(pending.map(migration => migration.version)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(pending.map(migration => migration.version)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   });
   
-  test('getPendingMigrations retourne v5 à v12 depuis v4', () => {
+  test('getPendingMigrations retourne v5 à v13 depuis v4', () => {
     const pending = TaskFlowMigrations.getPendingMigrations(4);
-    expect(pending.length).toBe(8);
+    expect(pending.length).toBe(9);
     expect(pending[0].version).toBe(5);
     expect(pending[0].name).toBe('timesheet-sheet-link-backfill-v5');
     expect(pending[1].version).toBe(6);
@@ -607,14 +640,15 @@ describe('TaskFlow Migrations - v3 → v4', () => {
     expect(pending[6].name).toBe('formula-driven-member-daily-capacities-v11');
     expect(pending[7].version).toBe(12);
     expect(pending[7].name).toBe('cra-export-settings-v12');
+    expect(pending[8].name).toBe('document-time-settings-v13');
   });
   
-  test('getPendingMigrations retourne v6 à v12 depuis v5', () => {
+  test('getPendingMigrations retourne v6 à v13 depuis v5', () => {
     const pending = TaskFlowMigrations.getPendingMigrations(5);
-    expect(pending.map(migration => migration.version)).toEqual([6, 7, 8, 9, 10, 11, 12]);
+    expect(pending.map(migration => migration.version)).toEqual([6, 7, 8, 9, 10, 11, 12, 13]);
   });
   
-  test('runMigrations termine en version 12 depuis v4', async () => {
+  test('runMigrations termine en version 13 depuis v4', async () => {
     const mockGrist = createMockGrist({
       initialData: {
         TaskFlow_Meta: [{ id: 1, schemaVersion: 4, lastMigration: 'timesheet-validation-foundation-v4' }],
@@ -629,16 +663,17 @@ describe('TaskFlow Migrations - v3 → v4', () => {
     const result = await TaskFlowMigrations.runMigrations(mockGrist, 4);
     
     expect(result.success).toBe(true);
-    expect(result.finalVersion).toBe(12);
+    expect(result.finalVersion).toBe(13);
     
     const meta = await mockGrist.fetchTable('TaskFlow_Meta');
-    expect(meta.schemaVersion[0]).toBe(12);
-    expect(meta.lastMigration[0]).toBe('cra-export-settings-v12');
+    expect(meta.schemaVersion[0]).toBe(13);
+    expect(meta.lastMigration[0]).toBe('document-time-settings-v13');
     expect(mockGrist.hasColumn('Team', 'estAdmin')).toBe(true);
     expect(mockGrist.hasTable('UserFilters')).toBe(true);
     expect(mockGrist.hasTable('TaskFlowIdentityProbe')).toBe(true);
     expect(mockGrist.hasTable('MemberCapacityCoverage')).toBe(true);
     expect(mockGrist.hasTable('CRAExportSettings')).toBe(true);
+    expect(mockGrist.hasTable('TaskFlowSettings')).toBe(true);
   });
   
   test('Aucune suppression de colonnes existantes', async () => {

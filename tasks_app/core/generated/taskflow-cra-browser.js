@@ -186,6 +186,118 @@ return {
 
   }));
 
+  // Module: time/taskflow-time-settings
+  moduleFactories.set('time/taskflow-time-settings', (function() {
+    var exports = {};
+    var __require = function(id) {
+      if (!moduleCache.has(id)) {
+        if (!moduleFactories.has(id)) {
+          throw new Error('Module non résolu: ' + id);
+        }
+        moduleCache.set(id, moduleFactories.get(id)());
+      }
+      return moduleCache.get(id);
+    };
+
+    /* ============================================================================
+ * taskflow-time-settings.js — Configuration documentaire des unités de temps
+ * ----------------------------------------------------------------------------
+ * Les durées métier restent stockées en heures. Ce module ne fait que fournir
+ * une convention unique pour la capacité standard et son affichage.
+ * ========================================================================== */
+(function (global) {
+var DEFAULT_HOURS_PER_DAY = 7;
+    var WORKING_DAYS_PER_WEEK = 5;
+    var DEFAULT_DISPLAY_UNIT = 'heures';
+
+    function finitePositiveNumber(value, fallback) {
+        var numeric = Number(value);
+        return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
+    }
+
+    function normalizeHoursPerDay(value) {
+        return finitePositiveNumber(value, DEFAULT_HOURS_PER_DAY);
+    }
+
+    function normalizeDisplayUnit(value) {
+        return value === 'jours' ? 'jours' : DEFAULT_DISPLAY_UNIT;
+    }
+
+    function normalizeSettings(record) {
+        record = record || {};
+        return {
+            // Accepte la forme Grist et la forme déjà normalisée afin que les
+            // consommateurs puissent transmettre l'objet sans le reconvertir.
+            hoursPerDay: normalizeHoursPerDay(record.heuresParJour !== undefined ? record.heuresParJour : record.hoursPerDay),
+            displayUnit: normalizeDisplayUnit(record.uniteAffichageDefaut !== undefined ? record.uniteAffichageDefaut : record.displayUnit),
+            revision: Number.isInteger(Number(record.revision)) ? Number(record.revision) : 1
+        };
+    }
+
+    function defaultWeeklyCapacity(settings) {
+        return normalizeSettings(settings).hoursPerDay * WORKING_DAYS_PER_WEEK;
+    }
+
+    // Une valeur absente signifie temps plein selon le réglage documentaire.
+    // Zéro est une dérogation explicite et valide (pas de capacité planifiable).
+    function weeklyCapacityForMember(member, settings) {
+        var configured = member && member.capaciteHebdo;
+        if (configured === null || configured === undefined || configured === '') {
+            return defaultWeeklyCapacity(settings);
+        }
+        var numeric = Number(configured);
+        return Number.isFinite(numeric) && numeric >= 0
+            ? numeric
+            : defaultWeeklyCapacity(settings);
+    }
+
+    function dayCapacityForMember(member, settings) {
+        return weeklyCapacityForMember(member, settings) / WORKING_DAYS_PER_WEEK;
+    }
+
+    function inputStep(displayUnit) {
+        return normalizeDisplayUnit(displayUnit) === 'jours' ? 0.25 : 0.5;
+    }
+
+    async function load(grist) {
+        var docApi = grist && (grist.docApi || grist);
+        if (!docApi || typeof docApi.fetchTable !== 'function') {
+            throw new Error('INVALID_GRIST_DOC_API: lecture de TaskFlowSettings impossible');
+        }
+        try {
+            var table = await docApi.fetchTable('TaskFlowSettings');
+            if (!table || !Array.isArray(table.id) || table.id.length === 0) return normalizeSettings();
+            return normalizeSettings({
+                heuresParJour: table.heuresParJour && table.heuresParJour[0],
+                uniteAffichageDefaut: table.uniteAffichageDefaut && table.uniteAffichageDefaut[0],
+                revision: table.revision && table.revision[0]
+            });
+        } catch (error) {
+            // Avant la migration v13, le comportement historique reste 7 h/j.
+            return normalizeSettings();
+        }
+    }
+
+    var api = {
+        DEFAULT_HOURS_PER_DAY: DEFAULT_HOURS_PER_DAY,
+        WORKING_DAYS_PER_WEEK: WORKING_DAYS_PER_WEEK,
+        DEFAULT_DISPLAY_UNIT: DEFAULT_DISPLAY_UNIT,
+        normalizeHoursPerDay: normalizeHoursPerDay,
+        normalizeDisplayUnit: normalizeDisplayUnit,
+        normalizeSettings: normalizeSettings,
+        defaultWeeklyCapacity: defaultWeeklyCapacity,
+        weeklyCapacityForMember: weeklyCapacityForMember,
+        dayCapacityForMember: dayCapacityForMember,
+        inputStep: inputStep,
+        load: load
+    };
+
+    global.TaskFlowTimeSettings = api;
+    if (typeof module !== 'undefined' && module.exports) return api;
+})(typeof window !== 'undefined' ? window : (typeof global !== 'undefined' ? global : this));
+
+  }));
+
   // Module: planning/planning-engine
   moduleFactories.set('planning/planning-engine', (function() {
     var exports = {};
@@ -4626,6 +4738,7 @@ return {
 const workflow = __require('cra/workflow/cra-sheet-workflow');
 const timesheetValidator = __require('timesheets/timesheet-validator');
 const weeklySheet = __require('cra/workflow/cra-weekly-sheet');
+const timeSettings = __require('time/taskflow-time-settings');
 
 const SERVICE_ERROR_CODES = {
   GRIST_API_UNAVAILABLE: 'GRIST_API_UNAVAILABLE',
@@ -5229,14 +5342,19 @@ async function ensureWeeklySheetInternal(params) {
 async function loadWorkflowSnapshot(grist, sheetId, options = {}) {
   const includeEntries = options.includeEntries !== false;
   const includeCapacities = options.includeCapacities !== false;
-  const [teamData, sheetsData, entriesData, capacitiesData] = await Promise.all([
+  const [teamData, sheetsData, entriesData, capacitiesData, timeSettingsData] = await Promise.all([
     grist.docApi.fetchTable('Team'),
     grist.docApi.fetchTable('Feuilles'),
     includeEntries ? grist.docApi.fetchTable('TimeEntries') : Promise.resolve(null),
-    includeCapacities ? grist.docApi.fetchTable('MemberDailyCapacities') : Promise.resolve(null)
+    includeCapacities ? grist.docApi.fetchTable('MemberDailyCapacities') : Promise.resolve(null),
+    // Avant la migration v13, le comportement historique (7 h/j) est conservé.
+    grist.docApi.fetchTable('TaskFlowSettings').catch(() => null)
   ]);
 
   const team = columnarToRows(teamData);
+  const documentTimeSettings = timeSettings.normalizeSettings(
+    timeSettingsData ? columnarToRows(timeSettingsData)[0] : null
+  );
   const sheets = columnarToRows(sheetsData);
   const allEntries = entriesData ? columnarToRows(entriesData) : [];
   const allCapacities = capacitiesData ? columnarToRows(capacitiesData) : [];
@@ -5296,7 +5414,7 @@ async function loadWorkflowSnapshot(grist, sheetId, options = {}) {
     return idA - idB;
   });
 
-  const fingerprint = buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManagerId, memberCapacities);
+  const fingerprint = buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManagerId, memberCapacities, documentTimeSettings);
 
   return {
     team,
@@ -5305,12 +5423,13 @@ async function loadWorkflowSnapshot(grist, sheetId, options = {}) {
     timeEntries,
     allMemberWeekEntries,
     memberCapacities,
+    timeSettings: documentTimeSettings,
     directManagerId,
     fingerprint
   };
 }
 
-function buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManagerId, memberCapacities) {
+function buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManagerId, memberCapacities, documentTimeSettings) {
   const sheetData = {
     id: workflow.normalizeMemberId(sheet.id),
     membre: workflow.normalizeMemberId(sheet.membre),
@@ -5358,6 +5477,7 @@ function buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManage
     otherEntriesCount: otherEntries.length,
     otherEntriesHash,
     capacitiesHash,
+    timeSettings: timeSettings.normalizeSettings(documentTimeSettings),
     directManagerId
   });
 }
@@ -5423,13 +5543,11 @@ function normalizeCapacityValue(value) {
   return number;
 }
 
-function weeklyCapacityForMember(memberId, team) {
+function weeklyCapacityForMember(memberId, team, documentTimeSettings) {
   const member = (team || []).find(candidate => {
     return workflow.normalizeMemberId(candidate.id) === workflow.normalizeMemberId(memberId);
   });
-  const capacity = Number(member && member.capaciteHebdo);
-  // 0 est une capacité légitime (absence totale), donc pas de `|| 35`.
-  return Number.isFinite(capacity) && capacity >= 0 ? capacity : 35;
+  return timeSettings.weeklyCapacityForMember(member, documentTimeSettings);
 }
 
 function validateWeeklyActualHours(snapshot, timeEntryId, candidateHours) {
@@ -5460,7 +5578,7 @@ function validateWeeklyActualHours(snapshot, timeEntryId, candidateHours) {
 
   const result = timesheetValidator.validateWeeklyCapacity(
     entries,
-    weeklyCapacityForMember(snapshot.sheet.membre, snapshot.team)
+    weeklyCapacityForMember(snapshot.sheet.membre, snapshot.team, snapshot.timeSettings)
   );
   return Object.assign({
     code: result.valid ? null : (result.errors[0] && result.errors[0].code)
@@ -5578,7 +5696,7 @@ async function callFunctionalValidator(snapshot, grist) {
       (allMemberWeekEntries || timeEntries).map(entry => ({
         actualHours: actualHoursAfterSubmission(entry)
       })),
-      weeklyCapacityForMember(sheetMemberId, snapshot.team)
+      weeklyCapacityForMember(sheetMemberId, snapshot.team, snapshot.timeSettings)
     );
 
     return { 

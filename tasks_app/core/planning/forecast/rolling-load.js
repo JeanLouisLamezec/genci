@@ -209,7 +209,9 @@ var TaskFlowRollingLoad = (function () {
         return;
       }
 
-      var nominalDailyCapacity = (finiteNonNegative(member.capaciteHebdo) || 35) / 5;
+      // 0 est une capacité explicite et valide : ne pas employer `|| 35`.
+      var weeklyCapacity = finiteNonNegative(member.capaciteHebdo);
+      var nominalDailyCapacity = (weeklyCapacity === null ? 35 : weeklyCapacity) / 5;
       var capacityByPeriod = new Map();
       var totalFutureCapacity = 0;
       for (var date = effectiveStart; date <= end; date = addIsoDays(date, 1)) {

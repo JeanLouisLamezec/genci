@@ -381,6 +381,23 @@ describe('PlanCanonAdapter - loadCanonData (mock)', function() {
       assert.strictEqual(data.timeEntries.length, 1);
     });
   });
+
+  it('applique TaskFlowSettings aux membres sans dérogation individuelle', function() {
+    var mockGrist = createMockGrist();
+    mockGrist.setTable('Team', [{ id: 1, nom: 'Alice', capaciteHebdo: null, actif: true }]);
+    mockGrist.setTable('TaskAssignments', []);
+    mockGrist.setTable('Tasks', []);
+    mockGrist.setTable('Projects', []);
+    mockGrist.setTable('Programmes', []);
+    mockGrist.setTable('TimeEntries', []);
+    mockGrist.setTable('MemberDailyCapacities', []);
+    mockGrist.setTable('Feuilles', []);
+    mockGrist.setTable('TaskFlowSettings', [{ id: 1, heuresParJour: 8, uniteAffichageDefaut: 'jours' }]);
+
+    return PlanCanonAdapter.loadCanonData(mockGrist, {}).then(function(data) {
+      assert.strictEqual(data.team[0].capaciteHebdo, 40);
+    });
+  });
 });
 
 describe('PlanCanonAdapter - projection glissante', function() {

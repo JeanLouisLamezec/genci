@@ -24,7 +24,7 @@ function build(options = {}) {
     },
     assignments: options.assignments || [assignment()],
     tasks: [{ id: 10, dateDebut: '2026-08-24', dateEcheance: '2027-06-30' }],
-    team: [{ id: 2, capaciteHebdo: 35, actif: true }],
+    team: options.team || [{ id: 2, capaciteHebdo: 35, actif: true }],
     timeEntries: options.timeEntries || [],
     dailyCapacities: options.dailyCapacities || []
   });
@@ -59,6 +59,17 @@ describe('RollingLoad - demande glissante non plafonnée', () => {
     expect(result.contributions[0].hours).toBeCloseTo(15, 10);
     expect(result.contributions[1].hours).toBeCloseTo(15, 10);
     expect(result.contributions[0].loadRatio).toBeCloseTo(30 / 70, 10);
+  });
+
+  test('ne transforme pas une capacité hebdomadaire explicite à zéro en 35 h', () => {
+    const result = build({
+      today: '2027-06-21',
+      team: [{ id: 2, capaciteHebdo: 0, actif: true }],
+      assignments: [assignment({ dateDebut: '2027-06-21', dateFin: '2027-06-25' })],
+      periods: { granularity: 'week', keys: ['2027-W25'] }
+    });
+
+    expect(result.assignments[1].totalFutureCapacityHours).toBe(0);
   });
 
   test.each([

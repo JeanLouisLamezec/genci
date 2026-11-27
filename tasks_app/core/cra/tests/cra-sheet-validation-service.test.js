@@ -710,6 +710,14 @@ describe('CRA Sheet Validation Service - Empreinte', () => {
 
     expect(fingerprint1).not.toBe(fingerprint2);
   });
+
+  it('doit inclure le réglage documentaire de temps dans l\'empreinte', () => {
+    const sheet = { id: 1, membre: 2, semaine: 1704672000, statut: 'brouillon' };
+    const sevenHours = service.buildFingerprint(sheet, [], [], 1, [], { heuresParJour: 7 });
+    const eightHours = service.buildFingerprint(sheet, [], [], 1, [], { heuresParJour: 8 });
+
+    expect(sevenHours).not.toBe(eightHours);
+  });
 });
 
 // ============================================================================
@@ -731,6 +739,17 @@ describe('CRA Sheet Validation Service - Load Snapshot', () => {
     expect(snapshot.directManagerId).toBe(1);
     expect(snapshot.fingerprint).toBeDefined();
     expect(snapshot.sheet.id).toBe(1);
+  });
+
+  it('lit le temps plein depuis TaskFlowSettings sans écraser une dérogation Team', async () => {
+    const data = createBaseData();
+    data.Team[1].capaciteHebdo = null;
+    data.TaskFlowSettings = [{ id: 1, heuresParJour: 8, uniteAffichageDefaut: 'jours', revision: 2 }];
+    const grist = createMockGristWithData(data);
+
+    const snapshot = await service.loadWorkflowSnapshot(grist, 1);
+
+    expect(snapshot.timeSettings).toEqual(expect.objectContaining({ hoursPerDay: 8, displayUnit: 'jours' }));
   });
 
   it('devrait échouer si feuille non trouvée', async () => {

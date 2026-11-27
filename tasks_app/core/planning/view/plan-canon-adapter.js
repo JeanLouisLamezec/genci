@@ -26,6 +26,9 @@ var RollingLoad = (typeof window !== 'undefined' && (
   )) ||
   (typeof module !== 'undefined' && require('../forecast/rolling-load.js'));
 
+var TaskFlowTimeSettings = (typeof globalThis !== 'undefined' && globalThis.TaskFlowTimeSettings) ||
+  (typeof module !== 'undefined' && require('../../time/taskflow-time-settings.js'));
+
 /**
  * Charge et normalise les données Grist pour l'agrégation canonique
  * @param {Object} grist - API Grist
@@ -42,7 +45,10 @@ async function loadCanonData(grist, state) {
     grist.docApi.fetchTable('Programmes'),
     grist.docApi.fetchTable('TimeEntries'),
     grist.docApi.fetchTable('MemberDailyCapacities'),
-    grist.docApi.fetchTable('Feuilles')
+    grist.docApi.fetchTable('Feuilles'),
+    Promise.resolve().then(function() {
+      return grist.docApi.fetchTable('TaskFlowSettings');
+    }).catch(function() { return null; })
   ]);
   
   var teamTable = tables[0];
@@ -53,6 +59,10 @@ async function loadCanonData(grist, state) {
   var timeEntriesTable = tables[5];
   var capacitiesTable = tables[6];
   var feuillesTable = tables[7];
+  var timeSettingsTable = tables[8];
+  var documentTimeSettings = TaskFlowTimeSettings.normalizeSettings(
+    timeSettingsTable ? columnarToRows(timeSettingsTable)[0] : null
+  );
   
   // Normaliser Team
   var team = columnarToRows(teamTable).map(function(m) {
@@ -63,7 +73,7 @@ async function loadCanonData(grist, state) {
       entite: m.entite || null,
       couleur: m.couleur || '#6366f1',
       actif: m.actif !== false,
-      capaciteHebdo: Number(m.capaciteHebdo) || 35
+      capaciteHebdo: TaskFlowTimeSettings.weeklyCapacityForMember(m, documentTimeSettings)
     };
   });
   
@@ -543,7 +553,7 @@ function getCapacityForRow(row, periodKey, granularity, dailyCapacities, useNomi
       if (!foundCapacity && useNominalFallback) {
         var weekday = new Date(dateStr + 'T00:00:00Z').getUTCDay();
         if (weekday >= 1 && weekday <= 5) {
-          totalCapacity += (Number(member.capaciteHebdo) || 35) / 5;
+          totalCapacity += (Number.isFinite(Number(member.capaciteHebdo)) && Number(member.capaciteHebdo) >= 0 ? Number(member.capaciteHebdo) : 35) / 5;
         }
       }
     }
@@ -646,7 +656,7 @@ function getTeamCapacity(team, periodKey, granularity, dailyCapacities, useNomin
       if (!foundCapacity && useNominalFallback) {
         var weekday = new Date(dateStr + 'T00:00:00Z').getUTCDay();
         if (weekday >= 1 && weekday <= 5) {
-          totalCapacity += (Number(member.capaciteHebdo) || 35) / 5;
+          totalCapacity += (Number.isFinite(Number(member.capaciteHebdo)) && Number(member.capaciteHebdo) >= 0 ? Number(member.capaciteHebdo) : 35) / 5;
         }
       }
     }

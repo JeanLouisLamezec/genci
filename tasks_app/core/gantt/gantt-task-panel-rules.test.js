@@ -3,10 +3,12 @@
 const rules = require('./gantt-task-panel-rules.js');
 
 describe('GanttTaskPanelRules - unités de charge', () => {
-  test('convertit les jours en heures avec la convention 1 j = 7 h', () => {
+  test('convertit les jours avec une journée configurée', () => {
     expect(rules.displayValueToHours(1, 'j')).toBe(7);
     expect(rules.displayValueToHours(1.5, 'j')).toBe(10.5);
     expect(rules.hoursToDisplayValue(10.5, 'j')).toBe(1.5);
+    expect(rules.displayValueToHours(1.25, 'j', 8)).toBe(10);
+    expect(rules.hoursToDisplayValue(10, 'j', 8)).toBe(1.25);
   });
 
   test('conserve les heures et utilise les jours comme unité par défaut', () => {

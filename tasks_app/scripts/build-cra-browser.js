@@ -24,6 +24,7 @@ const OUTPUT_FILE = path.join(OUTPUT_DIR, 'taskflow-cra-browser.js');
 // Modules à bundler (dans l'ordre de dépendance)
 const MODULES = [
   { path: path.join(CORE_DIR, 'calendar', 'civil-date.js') },
+  { path: path.join(CORE_DIR, 'time', 'taskflow-time-settings.js') },
   { path: path.join(CORE_DIR, 'planning', 'planning-engine.js') },
   { path: path.join(CORE_DIR, 'cra', 'workflow', 'cra-sheet-workflow.js') },
   { path: path.join(CORE_DIR, 'cra', 'workflow', 'cra-sheet-creation-contract.js') },

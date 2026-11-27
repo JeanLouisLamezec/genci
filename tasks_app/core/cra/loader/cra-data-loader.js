@@ -683,7 +683,9 @@ function normalizeCraSnapshot(raw, currentUser) {
     estAdmin: r.estAdmin === true || r.estAdmin === 1,
     entite: workflowNormalizeMemberId(r.entite),
     agentsGeres: [],
-    capaciteHebdo: normalizeCapacityValue(r.capaciteHebdo) !== null ? normalizeCapacityValue(r.capaciteHebdo) : 35,
+    // null signifie « temps plein selon TaskFlowSettings » ; 0 reste une
+    // capacité explicitement nulle et ne doit pas être remplacé.
+    capaciteHebdo: normalizeCapacityValue(r.capaciteHebdo),
     indispos: r.indispos || '',
     responsable: workflowNormalizeMemberId(r.responsable)
   }));

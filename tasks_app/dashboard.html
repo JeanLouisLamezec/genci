@@ -1640,6 +1640,7 @@ const DEFAULT_LAYOUT = [
         'TaskAssignments',
         'Disponibilites',
         'MemberDailyCapacities',
+        'TaskFlowSettings',
         'CRAExportSettings',
         'TaskFlow_Meta',
         'TaskFlowIdentityProbe',
@@ -1774,6 +1775,7 @@ const DEFAULT_LAYOUT = [
                 UserFilters: (data.UserFilters || data.userFilters || []).slice(),
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
+                TaskFlowSettings: (data.TaskFlowSettings || data.taskFlowSettings || []).slice(),
                 CRAExportSettings: (data.CRAExportSettings || data.craExportSettings || []).slice(),
                 TaskFlow_Meta: (data.TaskFlow_Meta || data.taskFlowMeta || []).slice(),
                 TaskFlowIdentityProbe: (data.TaskFlowIdentityProbe || data.taskFlowIdentityProbe || []).slice(),
@@ -1817,6 +1819,7 @@ const DEFAULT_LAYOUT = [
                 UserFilters: indexById(snapshot.tables.UserFilters),
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
+                TaskFlowSettings: indexById(snapshot.tables.TaskFlowSettings),
                 TaskFlow_Meta: indexById(snapshot.tables.TaskFlow_Meta),
                 TaskFlowIdentityProbe: indexById(snapshot.tables.TaskFlowIdentityProbe),
                 Competences: indexById(snapshot.tables.Competences),
@@ -2496,7 +2499,7 @@ const DEFAULT_LAYOUT = [
         var proposed = mutation.proposed || {};
 
         if (table === 'Team' || table === 'Entites' || table === 'Programmes' || table === 'KanbanSteps' ||
-            table === 'CRAExportSettings' || table === 'TaskFlow_Meta' || table === 'Competences') {
+            table === 'TaskFlowSettings' || table === 'CRAExportSettings' || table === 'TaskFlow_Meta' || table === 'Competences') {
             return actorIsAdmin(snapshot)
                 ? allow('ADMIN')
                 : deny('ADMIN_REQUIRED', 'Cette operation est reservee aux administrateurs.');
@@ -4032,13 +4035,13 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // Version courante du schéma
-    var SCHEMA_VERSION = 12;
+    var SCHEMA_VERSION = 13;
 
     // Projection quotidienne v11. Ces formules ne consultent que les faits
     // d'indisponibilité actifs du membre pour la date de la ligne : aucune
     // itération sur la table complète n'est autorisée dans cette projection.
     var MEMBER_DAILY_CAPACITY_FORMULAS = {
-        capaciteTheorique: 'weekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else 35\nweekly / 5 if $date and $date.weekday() < 5 else 0',
+        capaciteTheorique: 'settings = TaskFlowSettings.lookupOne()\ndefaultWeekly = (settings.heuresParJour * 5) if settings and settings.heuresParJour is not None else 35\nweekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else defaultWeekly\nweekly / 5 if $date and $date.weekday() < 5 else 0',
         disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nmin(ratios) if ratios else 1',
         capaciteDisponible: 'round(($capaciteTheorique or 0) * ($disponibiliteRatio if $disponibiliteRatio is not None else 1), 2)',
         absenceHeures: 'round(max(0, ($capaciteTheorique or 0) - ($capaciteDisponible or 0)), 2)',
@@ -4048,6 +4051,7 @@ if (typeof globalThis !== 'undefined') {
     // Ordre de création des tables (important pour les dépendances)
     var TABLE_ORDER = [
         'Team',
+        'TaskFlowSettings',
         'Programmes',
         'Entites',
         'Competences',
@@ -4094,6 +4098,20 @@ if (typeof globalThis !== 'undefined') {
                 // ACL (formules)
                 { id: 'agents_geres',     opts: { type: 'RefList:Team', isFormula: true, formula: '[]' } },
                 { id: 'chaine_chefs',     opts: { type: 'RefList:Team', isFormula: true, formula: '[]' } }
+            ]
+        },
+
+        // =========================================================================
+        // TaskFlowSettings — Paramètres documentaires uniques des unités de temps
+        // =========================================================================
+        TaskFlowSettings: {
+            label: 'Configuration TaskFlow',
+            columns: [
+                { id: 'heuresParJour',          opts: dataColumn('Numeric') },
+                { id: 'uniteAffichageDefaut',    opts: dataColumn('Choice') },
+                { id: 'revision',                opts: dataColumn('Int') },
+                { id: 'updatedAt',               opts: dataColumn('DateTime') },
+                { id: 'updatedBy',               opts: dataColumn('Int') }
             ]
         },
 
@@ -5450,6 +5468,7 @@ if (typeof globalThis !== 'undefined') {
  * Version 10: Faits journaliers d'indisponibilité et index de couverture
  * Version 11: Projection formulée des capacités quotidiennes
  * Version 12: Configuration documentaire des exports CRA
+ * Version 13: Configuration centralisée des unités et de la journée de travail
  * ============================================================================ */
 
 (function (global) {
@@ -6576,6 +6595,105 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // ========================================================================
+    // MIGRATION V12 → V13 — Convention documentaire des unités de temps
+    // ========================================================================
+
+    async function migrateToV13(grist, metadata, options) {
+        log('Migration v12 → v13: document-time-settings-v13');
+
+        var docApi = getDocApi(grist);
+        var existingTables = metadata.tablesByName || {};
+        var existingColumns = metadata.columnsByKey || {};
+        var columns = [
+            { id: 'heuresParJour', type: 'Numeric', isFormula: false },
+            { id: 'uniteAffichageDefaut', type: 'Choice', isFormula: false },
+            { id: 'revision', type: 'Int', isFormula: false },
+            { id: 'updatedAt', type: 'DateTime', isFormula: false },
+            { id: 'updatedBy', type: 'Int', isFormula: false }
+        ];
+        var actions = [];
+        var actionsExecuted = 0;
+
+        if (!existingTables.TaskFlowSettings) {
+            actions.push(['AddTable', 'TaskFlowSettings', columns]);
+        } else {
+            for (var i = 0; i < columns.length; i++) {
+                var column = columns[i];
+                if (!existingColumns['TaskFlowSettings.' + column.id]) {
+                    actions.push(['AddColumn', 'TaskFlowSettings', column.id, {
+                        type: column.type,
+                        isFormula: false
+                    }]);
+                }
+            }
+        }
+
+        if (actions.length > 0) {
+            await docApi.applyUserActions(actions);
+            actionsExecuted += actions.length;
+        }
+
+        // Toujours relire après la création de table : on ne dépend pas de la
+        // possibilité (variable selon la version de Grist) d'ajouter une ligne
+        // dans une table créée dans le même lot d'actions.
+        var settings = columnarToRows(await docApi.fetchTable('TaskFlowSettings'));
+        if (settings.length === 0) {
+            await docApi.applyUserActions([['AddRecord', 'TaskFlowSettings', null, {
+                heuresParJour: 7,
+                uniteAffichageDefaut: 'heures',
+                revision: 1,
+                updatedAt: (options && options.nowUnixSeconds) || Math.floor(Date.now() / 1000)
+            }]]);
+            actionsExecuted += 1;
+        }
+
+        // Les 35 h étaient la valeur implicite de plein temps avant v13. Les
+        // convertir en absence de dérogation permet aux temps pleins de suivre
+        // immédiatement tout futur changement global (7 h → 8 h, par exemple).
+        // Toute autre valeur, y compris 0, reste une dérogation individuelle.
+        var teamRows = [];
+        try {
+            teamRows = columnarToRows(await docApi.fetchTable('Team'));
+        } catch (error) {
+            teamRows = [];
+        }
+        var fullTimeRowIds = teamRows
+            .filter(function (member) { return Number(member.capaciteHebdo) === 35; })
+            .map(function (member) { return member.id; })
+            .filter(function (id) { return Number.isInteger(Number(id)); });
+        if (fullTimeRowIds.length > 0) {
+            var fullTimeActions = fullTimeRowIds.map(function (id) {
+                return ['UpdateRecord', 'Team', id, { capaciteHebdo: null }];
+            });
+            await docApi.applyUserActions(fullTimeActions);
+            actionsExecuted += fullTimeActions.length;
+        }
+
+        // La projection quotidienne suit désormais la ligne de configuration.
+        // On la force aussi sur un document partiellement migré v12.
+        var refreshedMetadata = await loadMigrationMetadata(grist);
+        var capacityFormula = SCHEMA && SCHEMA.formulas && SCHEMA.formulas.MemberDailyCapacities
+            ? SCHEMA.formulas.MemberDailyCapacities.capaciteTheorique
+            : null;
+        var capacityColumn = refreshedMetadata.columnsByKey['MemberDailyCapacities.capaciteTheorique'];
+        if (capacityFormula && capacityColumn && (!capacityColumn.isFormula || capacityColumn.formula !== capacityFormula)) {
+            await docApi.applyUserActions([['ModifyColumn', 'MemberDailyCapacities', 'capaciteTheorique', {
+                type: 'Numeric',
+                isFormula: true,
+                formula: capacityFormula
+            }]]);
+            actionsExecuted += 1;
+        }
+
+        return {
+            success: true,
+            message: 'Migration v13 appliquée',
+            actionsExecuted: actionsExecuted,
+            metadata: await loadMigrationMetadata(grist)
+        };
+    }
+
+    // ========================================================================
     // LISTE DES MIGRATIONS
     // ========================================================================
     
@@ -6645,6 +6763,12 @@ if (typeof globalThis !== 'undefined') {
             name: 'cra-export-settings-v12',
             description: 'Ajout de la configuration documentaire des exports CRA',
             run: migrateToV12
+        },
+        {
+            version: 13,
+            name: 'document-time-settings-v13',
+            description: 'Centralisation de la journée de travail et de l’unité d’affichage',
+            run: migrateToV13
         }
     ];
 

@@ -5,16 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>TaskFlow - Feuille de temps</title>
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script src="core/time/taskflow-time-settings.js?v=20261126-v13"></script>
 <script src="core/filters/filter-manager.js?v=20261008-cra-filter-toggle-v4"></script>
 <script src="core/cra/ui/cra-person-filter.js?v=20260830-filter-v2"></script>
 <script src="core/cra/ui/cra-filter-adapter.js?v=20261006-no-milestones"></script>
 <script src="core/cra/controller/cra-time-entry-controller.js?v=20261006-minimum-hours-v2"></script>
-<script src="core/cra/loader/cra-data-loader.js?v=20261009-cra-project-export-fields-v1"></script>
-<script src="core/generated/taskflow-planning-browser.js?v=20260827-retro"></script>
+<script src="core/cra/loader/cra-data-loader.js?v=20261127-time-settings-v13"></script>
+<script src="core/generated/taskflow-planning-browser.js?v=20261127-time-settings-v13"></script>
 
 <script src="core/vendor/temporal-polyfill.js?v=20261015-temporal-v1"></script>
 <script>window.Temporal = window.Temporal || (window.temporal && window.temporal.Temporal);</script>
-<script src="core/generated/taskflow-cra-browser.js?v=20261020-sheet-creation-contract-v1"></script>
+<script src="core/generated/taskflow-cra-browser.js?v=20261127-time-settings-v13"></script>
 <script src="core/cra/workflow/cra-workflow-integration.js?v=20261005-submit-batching"></script>
 <script src="core/cra/export/cra-export-model.js?v=20261009-cra-export-settings-v2"></script>
 <script src="core/cra/export/cra-export-settings.js?v=20261009-cra-export-settings-v2"></script>
@@ -64,6 +65,15 @@ td.day input { width: 100%; height: 38px; border: none; background: var(--cell);
 td.day input:focus { background: var(--cell-fill); box-shadow: inset 0 0 0 2px var(--primary); }
 td.day.filled input { background: var(--cell-fill); font-weight: 600; }
 td.day.prefilled input { color: var(--primary); font-weight: 600; }
+.cell-editor { position: relative; display: flex; align-items: stretch; min-width: 0; }
+.cell-editor input { min-width: 0; }
+.cell-stepper { position: absolute; top: 3px; right: 2px; z-index: 1; display: flex; flex-direction: column; width: 14px; height: 30px; opacity: 0; pointer-events: none; transition: opacity .12s ease; }
+.cell-editor:hover .cell-stepper, .cell-editor:focus-within .cell-stepper { opacity: 1; pointer-events: auto; }
+.cell-stepper button { flex: 1; min-height: 15px; padding: 0; border: 0; background: transparent; color: var(--text-muted); font-size: .5rem; font-weight: 400; line-height: 1; cursor: pointer; }
+.cell-stepper button:hover { background: transparent; color: var(--primary); }
+.cell-stepper button:disabled { cursor: default; opacity: .45; }
+.cra-unit-context { margin: -4px 0 10px; color: var(--text-muted); font-size: .72rem; }
+.qty-unit { color: var(--text-muted); font-size: .72rem; font-weight: 600; white-space: nowrap; }
 td.day.indispo-cell { background: var(--bg); }
 td.day.indispo-cell div { background: repeating-linear-gradient(45deg, var(--bg), var(--bg) 10px, color-mix(in srgb, var(--border) 30%, var(--bg)) 10px, color-mix(in srgb, var(--border) 30%, var(--bg)) 20px); }
 td.today { background: color-mix(in srgb, var(--primary) 7%, transparent); }
@@ -201,9 +211,9 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
   <div class="seg" id="unitSeg">
     <button data-u="heures" class="active">h</button>
     <button data-u="jours">j</button>
-    <button data-u="demi">&frac12;j</button>
   </div>
   <button class="btn" id="submitBtn">Soumettre la semaine</button>
+  <button class="btn ghost" id="timeSettingsBtn" title="Configurer la journée et l’unité" style="display:none">⚙ Temps</button>
   <button class="btn ghost" id="exportSettingsBtn" title="Configurer les exports" style="display:none">⚙ Export</button>
   <button class="btn ghost" id="exportBtn" title="Exporter en PDF ou CSV">Export</button>
 </div>
@@ -275,6 +285,30 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
     <div class="cra-export-actions">
       <button class="cra-export-button" id="craExportSettingsCancelBtn">Annuler</button>
       <button class="cra-export-button primary" id="craExportSettingsSaveBtn">Enregistrer</button>
+    </div>
+  </div>
+</div>
+
+<!-- Paramètres documentaires des unités de temps (administrateurs uniquement) -->
+<div class="cra-export-overlay" id="timeSettingsOverlay" role="dialog" aria-modal="true" aria-labelledby="timeSettingsTitle" aria-hidden="true">
+  <div class="cra-export-dialog">
+    <h2 id="timeSettingsTitle">Paramètres de temps TaskFlow</h2>
+    <p class="cra-export-sub">Ces réglages s’appliquent à tous les widgets du document. Les durées restent enregistrées en heures.</p>
+    <div class="cra-export-fields">
+      <div class="cra-export-field">
+        <label for="timeSettingsHoursPerDay">Heures par journée de référence</label>
+        <input id="timeSettingsHoursPerDay" type="number" min="0.25" step="0.25" inputmode="decimal">
+      </div>
+      <div class="cra-export-field">
+        <label for="timeSettingsDisplayUnit">Unité affichée par défaut</label>
+        <select id="timeSettingsDisplayUnit"><option value="heures">Heures</option><option value="jours">Jours</option></select>
+      </div>
+    </div>
+    <p class="cra-export-settings-help">Une capacité hebdomadaire renseignée dans Équipe reste une dérogation individuelle. Une valeur vide suit automatiquement la journée de référence × 5.</p>
+    <div class="cra-export-error" id="timeSettingsError" role="alert" hidden></div>
+    <div class="cra-export-actions">
+      <button class="cra-export-button" id="timeSettingsCancelBtn">Annuler</button>
+      <button class="cra-export-button primary" id="timeSettingsSaveBtn">Enregistrer</button>
     </div>
   </div>
 </div>
@@ -1489,6 +1523,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
         'TaskAssignments',
         'Disponibilites',
         'MemberDailyCapacities',
+        'TaskFlowSettings',
         'CRAExportSettings',
         'TaskFlow_Meta',
         'TaskFlowIdentityProbe',
@@ -1623,6 +1658,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
                 UserFilters: (data.UserFilters || data.userFilters || []).slice(),
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
+                TaskFlowSettings: (data.TaskFlowSettings || data.taskFlowSettings || []).slice(),
                 CRAExportSettings: (data.CRAExportSettings || data.craExportSettings || []).slice(),
                 TaskFlow_Meta: (data.TaskFlow_Meta || data.taskFlowMeta || []).slice(),
                 TaskFlowIdentityProbe: (data.TaskFlowIdentityProbe || data.taskFlowIdentityProbe || []).slice(),
@@ -1666,6 +1702,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
                 UserFilters: indexById(snapshot.tables.UserFilters),
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
+                TaskFlowSettings: indexById(snapshot.tables.TaskFlowSettings),
                 TaskFlow_Meta: indexById(snapshot.tables.TaskFlow_Meta),
                 TaskFlowIdentityProbe: indexById(snapshot.tables.TaskFlowIdentityProbe),
                 Competences: indexById(snapshot.tables.Competences),
@@ -2345,7 +2382,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
         var proposed = mutation.proposed || {};
 
         if (table === 'Team' || table === 'Entites' || table === 'Programmes' || table === 'KanbanSteps' ||
-            table === 'CRAExportSettings' || table === 'TaskFlow_Meta' || table === 'Competences') {
+            table === 'TaskFlowSettings' || table === 'CRAExportSettings' || table === 'TaskFlow_Meta' || table === 'Competences') {
             return actorIsAdmin(snapshot)
                 ? allow('ADMIN')
                 : deny('ADMIN_REQUIRED', 'Cette operation est reservee aux administrateurs.');
@@ -3881,13 +3918,13 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // Version courante du schéma
-    var SCHEMA_VERSION = 12;
+    var SCHEMA_VERSION = 13;
 
     // Projection quotidienne v11. Ces formules ne consultent que les faits
     // d'indisponibilité actifs du membre pour la date de la ligne : aucune
     // itération sur la table complète n'est autorisée dans cette projection.
     var MEMBER_DAILY_CAPACITY_FORMULAS = {
-        capaciteTheorique: 'weekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else 35\nweekly / 5 if $date and $date.weekday() < 5 else 0',
+        capaciteTheorique: 'settings = TaskFlowSettings.lookupOne()\ndefaultWeekly = (settings.heuresParJour * 5) if settings and settings.heuresParJour is not None else 35\nweekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else defaultWeekly\nweekly / 5 if $date and $date.weekday() < 5 else 0',
         disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nmin(ratios) if ratios else 1',
         capaciteDisponible: 'round(($capaciteTheorique or 0) * ($disponibiliteRatio if $disponibiliteRatio is not None else 1), 2)',
         absenceHeures: 'round(max(0, ($capaciteTheorique or 0) - ($capaciteDisponible or 0)), 2)',
@@ -3897,6 +3934,7 @@ if (typeof globalThis !== 'undefined') {
     // Ordre de création des tables (important pour les dépendances)
     var TABLE_ORDER = [
         'Team',
+        'TaskFlowSettings',
         'Programmes',
         'Entites',
         'Competences',
@@ -3943,6 +3981,20 @@ if (typeof globalThis !== 'undefined') {
                 // ACL (formules)
                 { id: 'agents_geres',     opts: { type: 'RefList:Team', isFormula: true, formula: '[]' } },
                 { id: 'chaine_chefs',     opts: { type: 'RefList:Team', isFormula: true, formula: '[]' } }
+            ]
+        },
+
+        // =========================================================================
+        // TaskFlowSettings — Paramètres documentaires uniques des unités de temps
+        // =========================================================================
+        TaskFlowSettings: {
+            label: 'Configuration TaskFlow',
+            columns: [
+                { id: 'heuresParJour',          opts: dataColumn('Numeric') },
+                { id: 'uniteAffichageDefaut',    opts: dataColumn('Choice') },
+                { id: 'revision',                opts: dataColumn('Int') },
+                { id: 'updatedAt',               opts: dataColumn('DateTime') },
+                { id: 'updatedBy',               opts: dataColumn('Int') }
             ]
         },
 
@@ -5299,6 +5351,7 @@ if (typeof globalThis !== 'undefined') {
  * Version 10: Faits journaliers d'indisponibilité et index de couverture
  * Version 11: Projection formulée des capacités quotidiennes
  * Version 12: Configuration documentaire des exports CRA
+ * Version 13: Configuration centralisée des unités et de la journée de travail
  * ============================================================================ */
 
 (function (global) {
@@ -6425,6 +6478,105 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // ========================================================================
+    // MIGRATION V12 → V13 — Convention documentaire des unités de temps
+    // ========================================================================
+
+    async function migrateToV13(grist, metadata, options) {
+        log('Migration v12 → v13: document-time-settings-v13');
+
+        var docApi = getDocApi(grist);
+        var existingTables = metadata.tablesByName || {};
+        var existingColumns = metadata.columnsByKey || {};
+        var columns = [
+            { id: 'heuresParJour', type: 'Numeric', isFormula: false },
+            { id: 'uniteAffichageDefaut', type: 'Choice', isFormula: false },
+            { id: 'revision', type: 'Int', isFormula: false },
+            { id: 'updatedAt', type: 'DateTime', isFormula: false },
+            { id: 'updatedBy', type: 'Int', isFormula: false }
+        ];
+        var actions = [];
+        var actionsExecuted = 0;
+
+        if (!existingTables.TaskFlowSettings) {
+            actions.push(['AddTable', 'TaskFlowSettings', columns]);
+        } else {
+            for (var i = 0; i < columns.length; i++) {
+                var column = columns[i];
+                if (!existingColumns['TaskFlowSettings.' + column.id]) {
+                    actions.push(['AddColumn', 'TaskFlowSettings', column.id, {
+                        type: column.type,
+                        isFormula: false
+                    }]);
+                }
+            }
+        }
+
+        if (actions.length > 0) {
+            await docApi.applyUserActions(actions);
+            actionsExecuted += actions.length;
+        }
+
+        // Toujours relire après la création de table : on ne dépend pas de la
+        // possibilité (variable selon la version de Grist) d'ajouter une ligne
+        // dans une table créée dans le même lot d'actions.
+        var settings = columnarToRows(await docApi.fetchTable('TaskFlowSettings'));
+        if (settings.length === 0) {
+            await docApi.applyUserActions([['AddRecord', 'TaskFlowSettings', null, {
+                heuresParJour: 7,
+                uniteAffichageDefaut: 'heures',
+                revision: 1,
+                updatedAt: (options && options.nowUnixSeconds) || Math.floor(Date.now() / 1000)
+            }]]);
+            actionsExecuted += 1;
+        }
+
+        // Les 35 h étaient la valeur implicite de plein temps avant v13. Les
+        // convertir en absence de dérogation permet aux temps pleins de suivre
+        // immédiatement tout futur changement global (7 h → 8 h, par exemple).
+        // Toute autre valeur, y compris 0, reste une dérogation individuelle.
+        var teamRows = [];
+        try {
+            teamRows = columnarToRows(await docApi.fetchTable('Team'));
+        } catch (error) {
+            teamRows = [];
+        }
+        var fullTimeRowIds = teamRows
+            .filter(function (member) { return Number(member.capaciteHebdo) === 35; })
+            .map(function (member) { return member.id; })
+            .filter(function (id) { return Number.isInteger(Number(id)); });
+        if (fullTimeRowIds.length > 0) {
+            var fullTimeActions = fullTimeRowIds.map(function (id) {
+                return ['UpdateRecord', 'Team', id, { capaciteHebdo: null }];
+            });
+            await docApi.applyUserActions(fullTimeActions);
+            actionsExecuted += fullTimeActions.length;
+        }
+
+        // La projection quotidienne suit désormais la ligne de configuration.
+        // On la force aussi sur un document partiellement migré v12.
+        var refreshedMetadata = await loadMigrationMetadata(grist);
+        var capacityFormula = SCHEMA && SCHEMA.formulas && SCHEMA.formulas.MemberDailyCapacities
+            ? SCHEMA.formulas.MemberDailyCapacities.capaciteTheorique
+            : null;
+        var capacityColumn = refreshedMetadata.columnsByKey['MemberDailyCapacities.capaciteTheorique'];
+        if (capacityFormula && capacityColumn && (!capacityColumn.isFormula || capacityColumn.formula !== capacityFormula)) {
+            await docApi.applyUserActions([['ModifyColumn', 'MemberDailyCapacities', 'capaciteTheorique', {
+                type: 'Numeric',
+                isFormula: true,
+                formula: capacityFormula
+            }]]);
+            actionsExecuted += 1;
+        }
+
+        return {
+            success: true,
+            message: 'Migration v13 appliquée',
+            actionsExecuted: actionsExecuted,
+            metadata: await loadMigrationMetadata(grist)
+        };
+    }
+
+    // ========================================================================
     // LISTE DES MIGRATIONS
     // ========================================================================
     
@@ -6494,6 +6646,12 @@ if (typeof globalThis !== 'undefined') {
             name: 'cra-export-settings-v12',
             description: 'Ajout de la configuration documentaire des exports CRA',
             run: migrateToV12
+        },
+        {
+            version: 13,
+            name: 'document-time-settings-v13',
+            description: 'Centralisation de la journée de travail et de l’unité d’affichage',
+            run: migrateToV13
         }
     ];
 
@@ -8479,6 +8637,8 @@ const S = {
   weekStart: 0,             // ms, lundi
   unit: 'heures',           // heures | jours | demi
   hoursPerDay: 7,
+  timeSettings: TaskFlowTimeSettings.normalizeSettings(),
+  capacityOverrideByMember: {},
   extraRows: {},            // taches ajoutees manuellement: {personId: [ids]}
   hasTable: false,
   tab: 'saisie',            // saisie | valider
@@ -8551,8 +8711,10 @@ function weekDays() {
 function sameDay(a, b) { return localDateIso(a) === localDateIso(b); }
 
 // unite : facteur de conversion heures <-> unite
-function unitFactor() { return S.unit === 'jours' ? S.hoursPerDay : (S.unit === 'demi' ? S.hoursPerDay / 2 : 1); }
-function unitLabel() { return S.unit === 'jours' ? 'jours' : (S.unit === 'demi' ? 'demi-journees' : 'heures'); }
+function unitFactor() { return S.unit === 'jours' ? S.hoursPerDay : 1; }
+function unitLabel() { return S.unit === 'jours' ? 'jours' : 'heures'; }
+function unitAbbreviation() { return S.unit === 'jours' ? 'j' : 'h'; }
+function inputStepQty() { return TaskFlowTimeSettings.inputStep(S.unit); }
 function hoursToQty(h) { const q = h / unitFactor(); return Math.round(q * 100) / 100; }
 
 // Les nombres métier restent des Number JavaScript, mais l'interface CRA est
@@ -8601,8 +8763,10 @@ function parseManagerHoursInput(qtyStr) {
     return { valid: false, error: 'Valeur positive requise' };
   }
   
-  // Zéro est valide
-  return { valid: true, hours: parsed };
+  // La valeur saisie est dans l'unité sélectionnée, comme en saisie normale.
+  // Cette conversion évite qu'une correction manager en jours écrive des
+  // heures brutes et crée une incohérence avec la grille.
+  return { valid: true, hours: qtyToHours(parsed) };
 }
 function fmtQty(h) { if (!h) return ''; return formatFrenchDecimal(hoursToQty(h)); }
 
@@ -9627,6 +9791,7 @@ function renderSaisie() {
       html += ' | Statut: <span class="fbadge ' + safeSheetStatusClass(st) + '">' + esc(st) + '</span>';
     }
     html += '</div>';
+    html += '<div class="cra-unit-context">Saisie en <strong>' + esc(unitLabel()) + ' (' + unitAbbreviation() + ')</strong>.</div>';
     
     // Grille pour cette personne
     html += '<table class="grid" style="table-layout:fixed;width:100%"><thead><tr><th class="left" style="width:25%;min-width:120px">Tâche / Projet</th>';
@@ -9657,7 +9822,6 @@ function renderSaisie() {
           const cellState = getCellDisplayState(t.id, d, personId);
           const displayedH = cellState.displayedHours;
           const plannedH = cellState.plannedHours;
-          const cap = dayCapacityForPerson(d, personId);
           const availability = dayAvailabilityInfo(d, personId);
           const isDayIndispo = availability.isFullDay;
           
@@ -9673,9 +9837,12 @@ function renderSaisie() {
               + esc(shortAvailabilityLabel(availability.label)) + '</div>';
           } else {
             // PHASE 5 : Utiliser displayedHours et fmtInputQty
-            cellHtml += '<input type="text" inputmode="decimal" autocomplete="off" value="' + fmtInputQty(displayedH, cellState.hasDisplayValue) + '"'
+            const cellData = ' data-task-id="' + safeRecordId(t.id) + '" data-day-ms="' + esc(String(d)) + '" data-person-id="' + safeRecordId(personId) + '"';
+            cellHtml += '<div class="cell-editor"><input type="text" inputmode="decimal" autocomplete="off" value="' + fmtInputQty(displayedH, cellState.hasDisplayValue) + '"'
               + (isLocked ? ' disabled' : '')
-              + ' data-cra-change="set-cell" data-task-id="' + safeRecordId(t.id) + '" data-day-ms="' + esc(String(d)) + '" data-person-id="' + safeRecordId(personId) + '" style="width:100%;font-size:.85rem">';
+              + ' data-cra-change="set-cell"' + cellData + ' style="font-size:.85rem">'
+              + '<div class="cell-stepper"><button type="button" title="Augmenter" aria-label="Augmenter" data-cra-action="adjust-cell" data-direction="1"' + cellData + (isLocked ? ' disabled' : '') + '>▲</button>'
+              + '<button type="button" title="Diminuer" aria-label="Diminuer" data-cra-action="adjust-cell" data-direction="-1"' + cellData + (isLocked ? ' disabled' : '') + '>▼</button></div></div>';
             if (plannedH > 0 && !cellState.hasExplicitActual) {
               cellHtml += '<div class="planned-indicator">Prévu: <strong>' + fmtQty(plannedH) + '</strong></div>';
   }
@@ -9699,20 +9866,18 @@ function renderSaisie() {
       // PHASE 5 : Utiliser les heures affichées (propositions incluses)
       const displayed = dayDisplayedHours(d, personId);
       const planned = dayPlannedHours(d, personId);
-      const cap = dayCapacityForPerson(d, personId);
       const availability = dayAvailabilityInfo(d, personId);
       html += '<td class="' + (availability.isReduced ? 'capacity-reduced' : '') + '" style="text-align:center;font-weight:600;padding:8px">' + (fmtQty(displayed) || '0')
+        + ' <small class="qty-unit">' + unitAbbreviation() + '</small>'
         + (planned > 0 ? '<br><small style="color:var(--text-muted);font-size:.7rem;font-weight:400">' + fmtQty(planned) + ' prevu</small>' : '')
-        + '<br><small class="capacity-value" style="font-size:.75rem">Cap: ' + (fmtQty(cap) || '0') + 'h</small>'
         + '</td>';
     });
-    const weekCap = weekDaysArr.reduce((s,d) => s + dayCapacityForPerson(d, personId), 0);
     // PHASE 5 : Utiliser les totaux affichés
     const weekDisplayed = weekDisplayedHours(personId);
     const weekPl = weekPlannedHours(personId);
     html += '<td class="total" style="text-align:center;font-weight:700;padding:8px">' + (fmtQty(weekDisplayed) || '0')
+      + ' <small class="qty-unit">' + unitAbbreviation() + '</small>'
       + (weekPl > 0 ? '<br><small style="color:var(--text-muted);font-weight:400">/ ' + fmtQty(weekPl) + ' prevu</small>' : '')
-      + '<br><small style="color:var(--text-muted);font-size:.75rem">Cap: ' + (fmtQty(weekCap) || '0') + 'h</small>'
       + '</td></tr></tfoot></table>';
     
     html += '</div>';  // Fin person-section
@@ -9735,6 +9900,30 @@ function bindCraDynamicActions(container) {
     const origin = event.target instanceof Element ? event.target : event.target?.parentElement;
     const control = origin?.closest('[data-cra-action]');
     if (!control || !container.contains(control)) return;
+
+    if (control.dataset.craAction === 'adjust-cell') {
+      const taskIdValue = safeRecordId(control.dataset.taskId);
+      const personIdValue = safeRecordId(control.dataset.personId);
+      const taskId = taskIdValue ? Number(taskIdValue) : null;
+      const personId = personIdValue ? Number(personIdValue) : null;
+      const dayMs = Number(control.dataset.dayMs);
+      const direction = Number(control.dataset.direction);
+      const editor = control.closest('.cell-editor');
+      const input = editor && editor.querySelector('[data-cra-change="set-cell"]');
+      if (!taskId || !personId || !Number.isSafeInteger(dayMs) || dayMs <= 0 || !input || !Number.isFinite(direction)) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      // La valeur locale est mise à jour avant l'appel réseau : plusieurs clics
+      // consécutifs composent bien 0,25 → 0,50 → 0,75 sans créer de lignes
+      // intermédiaires. setCell coalesce ensuite l'écriture Grist.
+      const current = parseFrenchDecimal(input.value);
+      const next = Math.max(0, Math.round(((current === null ? 0 : current) + direction * inputStepQty()) * 100) / 100);
+      input.value = formatFrenchDecimal(next);
+      setCell(taskId, dayMs, personId, input.value);
+      return;
+    }
+
     const sheetIdValue = safeRecordId(control.dataset.sheetId);
     const sheetId = sheetIdValue ? Number(sheetIdValue) : null;
     if (!sheetId) return;
@@ -10278,6 +10467,98 @@ document.getElementById('unitSeg').querySelectorAll('button').forEach(b => b.onc
   b.classList.add('active'); S.unit = b.dataset.u; render();
 });
 document.getElementById('tabSeg').querySelectorAll('button').forEach(b => b.onclick = () => { S.tab = b.dataset.t; render(); });
+
+async function loadDocumentTimeSettings() {
+  const settings = await TaskFlowTimeSettings.load(grist);
+  applyDocumentTimeSettings(settings);
+  return settings;
+}
+
+function applyDocumentTimeSettings(settings) {
+  S.timeSettings = TaskFlowTimeSettings.normalizeSettings(settings);
+  S.hoursPerDay = S.timeSettings.hoursPerDay;
+  S.unit = S.timeSettings.displayUnit;
+  S.team = (S.team || []).map(member => Object.assign({}, member, {
+    capaciteHebdo: TaskFlowTimeSettings.weeklyCapacityForMember({
+      capaciteHebdo: S.capacityOverrideByMember[member.id]
+    }, S.timeSettings)
+  }));
+  document.querySelectorAll('#unitSeg button').forEach(button => {
+    button.classList.toggle('active', button.dataset.u === S.unit);
+  });
+}
+
+const timeSettingsUi = { open: false, busy: false, lastFocusedElement: null };
+
+function updateTimeSettingsButtonVisibility() {
+  const button = document.getElementById('timeSettingsBtn');
+  if (!button) return;
+  button.style.display = S.currentUserActor && S.currentUserActor.isAdmin ? '' : 'none';
+}
+
+function closeTimeSettingsModal() {
+  if (timeSettingsUi.busy) return;
+  const overlay = document.getElementById('timeSettingsOverlay');
+  overlay.setAttribute('aria-hidden', 'true');
+  overlay.classList.remove('open');
+  timeSettingsUi.open = false;
+  if (timeSettingsUi.lastFocusedElement) timeSettingsUi.lastFocusedElement.focus();
+  timeSettingsUi.lastFocusedElement = null;
+}
+
+async function openTimeSettingsModal() {
+  if (timeSettingsUi.open || timeSettingsUi.busy) return;
+  if (!(S.currentUserActor && S.currentUserActor.isAdmin)) {
+    toast('Ces paramètres sont réservés aux administrateurs.', 'error');
+    return;
+  }
+  const settings = await loadDocumentTimeSettings();
+  timeSettingsUi.lastFocusedElement = document.activeElement;
+  document.getElementById('timeSettingsHoursPerDay').value = formatFrenchDecimal(settings.hoursPerDay);
+  document.getElementById('timeSettingsDisplayUnit').value = settings.displayUnit;
+  document.getElementById('timeSettingsError').hidden = true;
+  const overlay = document.getElementById('timeSettingsOverlay');
+  overlay.setAttribute('aria-hidden', 'false');
+  overlay.classList.add('open');
+  timeSettingsUi.open = true;
+}
+
+async function saveTimeSettings() {
+  if (timeSettingsUi.busy) return;
+  const error = document.getElementById('timeSettingsError');
+  const saveButton = document.getElementById('timeSettingsSaveBtn');
+  const hoursPerDay = parseFrenchDecimal(document.getElementById('timeSettingsHoursPerDay').value);
+  if (!Number.isFinite(hoursPerDay) || hoursPerDay <= 0) {
+    error.textContent = 'Indiquez un nombre d’heures strictement positif.';
+    error.hidden = false;
+    return;
+  }
+  timeSettingsUi.busy = true;
+  saveButton.disabled = true;
+  try {
+    const table = await grist.docApi.fetchTable('TaskFlowSettings');
+    const rowId = table && table.id && table.id[0];
+    const next = {
+      heuresParJour: hoursPerDay,
+      uniteAffichageDefaut: document.getElementById('timeSettingsDisplayUnit').value,
+      revision: (Number(table && table.revision && table.revision[0]) || 0) + 1,
+      updatedAt: Math.floor(Date.now() / 1000),
+      updatedBy: S.currentUserActor && S.currentUserActor.gristUserId || null
+    };
+    await grist.docApi.applyUserActions([[rowId ? 'UpdateRecord' : 'AddRecord', 'TaskFlowSettings', rowId || null, next]]);
+    applyDocumentTimeSettings(next);
+    buildCraIndexes();
+    render();
+    toast('Paramètres de temps enregistrés.', 'success');
+    closeTimeSettingsModal();
+  } catch (saveError) {
+    error.textContent = 'Enregistrement impossible : ' + (saveError.message || saveError);
+    error.hidden = false;
+  } finally {
+    timeSettingsUi.busy = false;
+    saveButton.disabled = false;
+  }
+}
 
 // ---- CRA Export ----
 let craPdfMakeLoadingPromise = null;
@@ -10894,6 +11175,9 @@ async function saveCraExportSettings() {
 
 document.getElementById('exportBtn').onclick = openCraExportModal;
 document.getElementById('exportSettingsBtn').onclick = openCraExportSettingsModal;
+document.getElementById('timeSettingsBtn').onclick = openTimeSettingsModal;
+document.getElementById('timeSettingsCancelBtn').onclick = closeTimeSettingsModal;
+document.getElementById('timeSettingsSaveBtn').onclick = saveTimeSettings;
 document.getElementById('craExportCancelBtn').onclick = closeCraExportModal;
 document.getElementById('craExportDownloadBtn').onclick = handleCraExportDownload;
 document.getElementById('craExportSettingsCancelBtn').onclick = closeCraExportSettingsModal;
@@ -10934,12 +11218,19 @@ document.getElementById('craExportSettingsOverlay').onclick = (e) => {
   }
 };
 
+document.getElementById('timeSettingsOverlay').onclick = (e) => {
+  if (e.target.id === 'timeSettingsOverlay' && !timeSettingsUi.busy) closeTimeSettingsModal();
+};
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && craExportUi.open && !craExportUi.busy) {
     closeCraExportModal();
   }
   if (e.key === 'Escape' && craExportSettingsUi.open && !craExportSettingsUi.busy) {
     closeCraExportSettingsModal();
+  }
+  if (e.key === 'Escape' && timeSettingsUi.open && !timeSettingsUi.busy) {
+    closeTimeSettingsModal();
   }
 });
 
@@ -11529,7 +11820,9 @@ function buildCraIndexes() {
 
   for (const info of availabilityByPersonDate.values()) {
     const member = S.indexes.teamById.get(info.memberId);
-    const fallbackTheoretical = member ? (Number(member.capaciteHebdo) || 35) / 5 : 0;
+    const fallbackTheoretical = member
+      ? TaskFlowTimeSettings.weeklyCapacityForMember(member, S.timeSettings) / 5
+      : 0;
     const theoretical = info.theoreticalCapacity !== null && info.theoreticalCapacity !== undefined
       ? Number(info.theoreticalCapacity)
       : fallbackTheoretical;
@@ -11680,6 +11973,11 @@ async function initGrist() {
     craPerfLog('grist.ready');
     
     S.alone = false;
+
+    // La table est créée par la migration v13. Sur un document qui ne l'a pas
+    // encore reçue, le module conserve explicitement la convention historique
+    // (7 h / affichage heures) sans bloquer l'ouverture du CRA.
+    await loadDocumentTimeSettings();
     
     TF.readOnlyBanner();
 
@@ -11786,6 +12084,14 @@ async function initGrist() {
         // PHASE 3 : Application atomique avec initialisation défensive
         Object.assign(S, normalized);
 
+        // Les services CRA existants consomment une capacité résolue. La
+        // donnée Grist n'est pas modifiée : une valeur absente conserve la
+        // sémantique « temps plein selon la configuration documentaire ».
+        S.capacityOverrideByMember = Object.fromEntries((S.team || []).map(member => [member.id, member.capaciteHebdo]));
+        S.team = (S.team || []).map(member => Object.assign({}, member, {
+          capaciteHebdo: TaskFlowTimeSettings.weeklyCapacityForMember(member, S.timeSettings)
+        }));
+
         // Les jalons ne portent jamais de temps. On les retire uniquement de
         // l'état local du CRA (et donc des lignes et totaux affichés), sans
         // modifier ni supprimer les éventuelles données historiques Grist.
@@ -11827,6 +12133,7 @@ async function initGrist() {
         // Basé sur currentUserMemberId (identité réelle), pas selectedPersonId
         S.mesGeres = S.currentUserMemberId ? computeMesGeres(S.currentUserMemberId) : [];
         updateCraExportSettingsButtonVisibility();
+        updateTimeSettingsButtonVisibility();
         
         // PHASE 3 : Reconstruire les index (utilise maintenant affectation+date)
         buildCraIndexes();
@@ -11855,6 +12162,9 @@ async function initGrist() {
       immediate: true,
       allowSchemaRecovery: true
     });
+    // Le chargement initial peut avoir appliqué une migration de schéma ; relire
+    // une fois la configuration pour prendre immédiatement sa valeur v13.
+    await loadDocumentTimeSettings();
 
     S.userFilterStore = TaskFlowUserFilters.createStore(grist, {
       gristUserId: permissionRuntime.getActor()?.gristUserId,

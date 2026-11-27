@@ -95,6 +95,18 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     
     return rows;
   }
+
+  /**
+   * Lit une valeur de table Grist sans présumer de la présence de la colonne.
+   * Les documents migrés progressivement peuvent ne pas encore avoir toutes
+   * les colonnes techniques récentes : le recalcul ne doit pas être bloqué
+   * pour autant lorsque la valeur est facultative.
+   */
+  function tableValue(table, column, index, fallback) {
+    if (!table || !Array.isArray(table[column])) return fallback;
+    var value = table[column][index];
+    return value === undefined ? fallback : value;
+  }
   
   /**
    * Convertit un timestamp Grist (secondes) en date YYYY-MM-DD
@@ -608,7 +620,8 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         grist.docApi.fetchTable('Feuilles'),
         grist.docApi.fetchTable('Disponibilites'),
         grist.docApi.fetchTable('MemberDailyCapacities'),
-        usesFormulaDrivenCapacity(grist.docApi)
+        usesFormulaDrivenCapacity(grist.docApi),
+        grist.docApi.fetchTable('TaskFlowSettings').catch(function() { return null; })
       ]);
       
       var teamTable = tables[0];
@@ -619,6 +632,9 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       var disponibilitesTable = tables[5];
       var capacitiesTable = tables[6];
       var formulaDrivenCapacities = tables[7] === true;
+      var settingsTable = tables[8];
+      var hoursPerDay = Number(tableValue(settingsTable, 'heuresParJour', 0, null));
+      var defaultWeeklyCapacity = Number.isFinite(hoursPerDay) && hoursPerDay > 0 ? hoursPerDay * 5 : 35;
       
       var member = null;
       if (teamTable.id) {
@@ -626,8 +642,10 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           if (teamTable.id[i] === memberId) {
             member = {
               id: teamTable.id[i],
-              nom: teamTable.nom ? teamTable.nom[i] : '',
-              capaciteHebdo: teamTable.capaciteHebdo ? teamTable.capaciteHebdo[i] : 35
+              nom: tableValue(teamTable, 'nom', i, ''),
+              capaciteHebdo: tableValue(teamTable, 'capaciteHebdo', i, null) !== null && tableValue(teamTable, 'capaciteHebdo', i, null) !== ''
+                ? tableValue(teamTable, 'capaciteHebdo', i, null)
+                : defaultWeeklyCapacity
             };
             break;
           }
@@ -642,15 +660,15 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       var assignments = [];
       if (assignmentsTable.id) {
         for (var j = 0; j < assignmentsTable.id.length; j++) {
-          if (assignmentsTable.membre[j] === memberId && assignmentsTable.actif[j] !== false) {
+          if (tableValue(assignmentsTable, 'membre', j, null) === memberId && tableValue(assignmentsTable, 'actif', j, true) !== false) {
             assignments.push({
               id: assignmentsTable.id[j],
-              tache: assignmentsTable.tache[j],
-              membre: assignmentsTable.membre[j],
-              heuresAllouees: assignmentsTable.heuresAllouees[j] || 0,
-              dateDebut: assignmentsTable.dateDebut[j],
-              dateFin: assignmentsTable.dateFin[j],
-              modeRepartition: assignmentsTable.modeRepartition[j] || 'uniforme'
+              tache: tableValue(assignmentsTable, 'tache', j, null),
+              membre: tableValue(assignmentsTable, 'membre', j, null),
+              heuresAllouees: tableValue(assignmentsTable, 'heuresAllouees', j, 0) || 0,
+              dateDebut: tableValue(assignmentsTable, 'dateDebut', j, null),
+              dateFin: tableValue(assignmentsTable, 'dateFin', j, null),
+              modeRepartition: tableValue(assignmentsTable, 'modeRepartition', j, 'uniforme') || 'uniforme'
             });
           }
         }
@@ -665,9 +683,9 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         for (var k = 0; k < tasksTable.id.length; k++) {
           tasks[tasksTable.id[k]] = {
             id: tasksTable.id[k],
-            titre: tasksTable.titre[k],
-            dateDebut: tasksTable.dateDebut[k],
-            dateEcheance: tasksTable.dateEcheance[k]
+            titre: tableValue(tasksTable, 'titre', k, ''),
+            dateDebut: tableValue(tasksTable, 'dateDebut', k, null),
+            dateEcheance: tableValue(tasksTable, 'dateEcheance', k, null)
           };
         }
       }
@@ -678,9 +696,9 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         for (var p = 0; p < feuillesTable.id.length; p++) {
           feuillesById[feuillesTable.id[p]] = {
             id: feuillesTable.id[p],
-            membre: feuillesTable.membre[p],
-            semaine: feuillesTable.semaine[p],
-            statut: feuillesTable.statut[p]
+            membre: tableValue(feuillesTable, 'membre', p, null),
+            semaine: tableValue(feuillesTable, 'semaine', p, null),
+            statut: tableValue(feuillesTable, 'statut', p, null)
           };
         }
       }
@@ -689,33 +707,33 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       var timeEntries = [];
       if (timeEntriesTable.id) {
         for (var l = 0; l < timeEntriesTable.id.length; l++) {
-          if (timeEntriesTable.membre[l] === memberId) {
-            var feuilleId = timeEntriesTable.feuille[l];
+          if (tableValue(timeEntriesTable, 'membre', l, null) === memberId) {
+            var feuilleId = tableValue(timeEntriesTable, 'feuille', l, null);
             var feuille = feuilleId ? feuillesById[feuilleId] : null;
             var sheetStatus = feuille ? normalizeSheetStatus(feuille.statut) : null;
 
             // PHASE 1 : Utiliser nullableHours pour préserver null
-            var rawActualHours = timeEntriesTable.heures[l];
+            var rawActualHours = tableValue(timeEntriesTable, 'heures', l, null);
             var actualHours = nullableHours(rawActualHours);
 
             // Normaliser au format domaine avec TOUS les champs nécessaires
             timeEntries.push({
               id: timeEntriesTable.id[l],
-              assignmentId: timeEntriesTable.affectation[l] || null,
-              taskId: timeEntriesTable.tache[l],
-              memberId: timeEntriesTable.membre[l],
-              date: gristDateToIso(timeEntriesTable.date[l]),
-              plannedHours: Number(timeEntriesTable.heuresPrevues[l] || 0),
+              assignmentId: tableValue(timeEntriesTable, 'affectation', l, null) || null,
+              taskId: tableValue(timeEntriesTable, 'tache', l, null),
+              memberId: tableValue(timeEntriesTable, 'membre', l, null),
+              date: gristDateToIso(tableValue(timeEntriesTable, 'date', l, null)),
+              plannedHours: Number(tableValue(timeEntriesTable, 'heuresPrevues', l, 0) || 0),
               actualHours: actualHours,  // PHASE 1 : null ≠ 0
               hasExplicitActual: hasExplicitActual({ actualHours: actualHours }),  // PHASE 1 : indicateur explicite
-              feuille: timeEntriesTable.feuille[l] || null,
+              feuille: feuilleId || null,
               sheetStatus: sheetStatus,
-              baseCapacityHours: Number(timeEntriesTable.capaciteTheorique[l] || 0),
-              availableCapacityHours: Number(timeEntriesTable.capaciteDisponible[l] || 0),
-              capacityRecordId: timeEntriesTable.capaciteJour[l] || null,
-              revisionPlan: Number(timeEntriesTable.revisionPlan[l] || 0),
-              description: timeEntriesTable.description ? timeEntriesTable.description[l] : null,
-              imputation: timeEntriesTable.imputation ? timeEntriesTable.imputation[l] : null
+              baseCapacityHours: Number(tableValue(timeEntriesTable, 'capaciteTheorique', l, 0) || 0),
+              availableCapacityHours: Number(tableValue(timeEntriesTable, 'capaciteDisponible', l, 0) || 0),
+              capacityRecordId: tableValue(timeEntriesTable, 'capaciteJour', l, null) || null,
+              revisionPlan: Number(tableValue(timeEntriesTable, 'revisionPlan', l, 0) || 0),
+              description: tableValue(timeEntriesTable, 'description', l, null),
+              imputation: tableValue(timeEntriesTable, 'imputation', l, null)
             });
           }
         }
@@ -725,17 +743,17 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       var capacities = [];
       if (capacitiesTable.id) {
         for (var m = 0; m < capacitiesTable.id.length; m++) {
-          if (capacitiesTable.membre[m] === memberId) {
+          if (tableValue(capacitiesTable, 'membre', m, null) === memberId) {
             capacities.push({
               id: capacitiesTable.id[m],
-              membre: capacitiesTable.membre[m],
-              date: gristDateToIso(capacitiesTable.date[m]),
-              capaciteTheorique: Number(capacitiesTable.capaciteTheorique[m] || 0),
-              disponibiliteRatio: capacitiesTable.disponibiliteRatio[m] == null ? 1 : Number(capacitiesTable.disponibiliteRatio[m]),
-              capaciteDisponible: Number(capacitiesTable.capaciteDisponible[m] || 0),
-              absenceHeures: Number(capacitiesTable.absenceHeures[m] || 0),
-              source: capacitiesTable.source[m] || 'calcul',
-              revision: Number(capacitiesTable.revision[m] || 1)
+              membre: tableValue(capacitiesTable, 'membre', m, null),
+              date: gristDateToIso(tableValue(capacitiesTable, 'date', m, null)),
+              capaciteTheorique: Number(tableValue(capacitiesTable, 'capaciteTheorique', m, 0) || 0),
+              disponibiliteRatio: tableValue(capacitiesTable, 'disponibiliteRatio', m, null) == null ? 1 : Number(tableValue(capacitiesTable, 'disponibiliteRatio', m, null)),
+              capaciteDisponible: Number(tableValue(capacitiesTable, 'capaciteDisponible', m, 0) || 0),
+              absenceHeures: Number(tableValue(capacitiesTable, 'absenceHeures', m, 0) || 0),
+              source: tableValue(capacitiesTable, 'source', m, 'calcul') || 'calcul',
+              revision: Number(tableValue(capacitiesTable, 'revision', m, 1) || 1)
             });
           }
         }
@@ -745,14 +763,14 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       var disponibilites = [];
       if (disponibilitesTable.id) {
         for (var n = 0; n < disponibilitesTable.id.length; n++) {
-          if (disponibilitesTable.membre[n] === memberId) {
+          if (tableValue(disponibilitesTable, 'membre', n, null) === memberId) {
             disponibilites.push({
               id: disponibilitesTable.id[n],
-              membre: disponibilitesTable.membre[n],
-              type: disponibilitesTable.type[n],
-              dateDebut: disponibilitesTable.dateDebut[n],
-              dateFin: disponibilitesTable.dateFin[n],
-              dispo: disponibilitesTable.dispo[n]
+              membre: tableValue(disponibilitesTable, 'membre', n, null),
+              type: tableValue(disponibilitesTable, 'type', n, null),
+              dateDebut: tableValue(disponibilitesTable, 'dateDebut', n, null),
+              dateFin: tableValue(disponibilitesTable, 'dateFin', n, null),
+              dispo: tableValue(disponibilitesTable, 'dispo', n, null)
             });
           }
         }
@@ -766,7 +784,8 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         capacities: capacities,
         disponibilites: disponibilites,
         feuilles: Object.keys(feuillesById).map(function(k) { return feuillesById[k]; }),
-        formulaDrivenCapacities: formulaDrivenCapacities
+        formulaDrivenCapacities: formulaDrivenCapacities,
+        defaultWeeklyCapacity: defaultWeeklyCapacity
       };
     }
     
@@ -1017,7 +1036,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
             availabilities: data.disponibilites,
             startDate: period.dateFrom,
             endDate: period.dateTo,
-            defaultWeeklyCapacity: 35,
+            defaultWeeklyCapacity: data.defaultWeeklyCapacity,
             source: 'calcul',
             revision: 1
           });
@@ -1365,6 +1384,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           formulaDrivenCapacities: data.formulaDrivenCapacities,
           formulaCapacityCoverageRequired: formulaCapacityCoverageRequired,
           memberWeeklyCapacity: data.member.capaciteHebdo,
+          defaultWeeklyCapacity: data.defaultWeeklyCapacity,
           memberAvailabilities: data.disponibilites
         };
         
@@ -1584,7 +1604,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
             {
               weeklyCapacity: preview.memberWeeklyCapacity,
               availabilities: preview.memberAvailabilities || [],
-              defaultWeeklyCapacity: 35,
+              defaultWeeklyCapacity: preview.defaultWeeklyCapacity || 35,
               source: 'calcul',
               forceHistoricalRebuild: true
             }

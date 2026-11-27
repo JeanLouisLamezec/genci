@@ -4,7 +4,11 @@
 (function (global) {
     'use strict';
 
-    var HOURS_PER_DAY = 7;
+    var timeSettings = global && global.TaskFlowTimeSettings;
+    if (typeof module !== 'undefined' && module.exports) {
+        timeSettings = require('../time/taskflow-time-settings.js');
+    }
+    var HOURS_PER_DAY = timeSettings ? timeSettings.DEFAULT_HOURS_PER_DAY : 7;
 
     function normalizeId(value) {
         var id = Number(value);
@@ -19,16 +23,22 @@
         return Math.round(value * 1000) / 1000;
     }
 
-    function displayValueToHours(value, unit) {
-        var numericValue = Number(value);
-        if (!Number.isFinite(numericValue) || numericValue <= 0) return 0;
-        return roundHours(numericValue * (normalizeUnit(unit) === 'j' ? HOURS_PER_DAY : 1));
+    function normalizeHoursPerDay(value) {
+        return timeSettings && timeSettings.normalizeHoursPerDay
+            ? timeSettings.normalizeHoursPerDay(value)
+            : (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : HOURS_PER_DAY);
     }
 
-    function hoursToDisplayValue(hours, unit) {
+    function displayValueToHours(value, unit, hoursPerDay) {
+        var numericValue = Number(value);
+        if (!Number.isFinite(numericValue) || numericValue <= 0) return 0;
+        return roundHours(numericValue * (normalizeUnit(unit) === 'j' ? normalizeHoursPerDay(hoursPerDay) : 1));
+    }
+
+    function hoursToDisplayValue(hours, unit, hoursPerDay) {
         var numericHours = Number(hours);
         if (!Number.isFinite(numericHours) || numericHours <= 0) return 0;
-        var displayValue = normalizeUnit(unit) === 'j' ? numericHours / HOURS_PER_DAY : numericHours;
+        var displayValue = normalizeUnit(unit) === 'j' ? numericHours / normalizeHoursPerDay(hoursPerDay) : numericHours;
         return Math.round(displayValue * 100) / 100;
     }
 
@@ -218,6 +228,7 @@
 
     var api = {
         HOURS_PER_DAY: HOURS_PER_DAY,
+        normalizeHoursPerDay: normalizeHoursPerDay,
         normalizeUnit: normalizeUnit,
         displayValueToHours: displayValueToHours,
         hoursToDisplayValue: hoursToDisplayValue,

@@ -37,13 +37,13 @@
     }
 
     // Version courante du schéma
-    var SCHEMA_VERSION = 12;
+    var SCHEMA_VERSION = 13;
 
     // Projection quotidienne v11. Ces formules ne consultent que les faits
     // d'indisponibilité actifs du membre pour la date de la ligne : aucune
     // itération sur la table complète n'est autorisée dans cette projection.
     var MEMBER_DAILY_CAPACITY_FORMULAS = {
-        capaciteTheorique: 'weekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else 35\nweekly / 5 if $date and $date.weekday() < 5 else 0',
+        capaciteTheorique: 'settings = TaskFlowSettings.lookupOne()\ndefaultWeekly = (settings.heuresParJour * 5) if settings and settings.heuresParJour is not None else 35\nweekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else defaultWeekly\nweekly / 5 if $date and $date.weekday() < 5 else 0',
         disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nmin(ratios) if ratios else 1',
         capaciteDisponible: 'round(($capaciteTheorique or 0) * ($disponibiliteRatio if $disponibiliteRatio is not None else 1), 2)',
         absenceHeures: 'round(max(0, ($capaciteTheorique or 0) - ($capaciteDisponible or 0)), 2)',
@@ -53,6 +53,7 @@
     // Ordre de création des tables (important pour les dépendances)
     var TABLE_ORDER = [
         'Team',
+        'TaskFlowSettings',
         'Programmes',
         'Entites',
         'Competences',
@@ -99,6 +100,20 @@
                 // ACL (formules)
                 { id: 'agents_geres',     opts: { type: 'RefList:Team', isFormula: true, formula: '[]' } },
                 { id: 'chaine_chefs',     opts: { type: 'RefList:Team', isFormula: true, formula: '[]' } }
+            ]
+        },
+
+        // =========================================================================
+        // TaskFlowSettings — Paramètres documentaires uniques des unités de temps
+        // =========================================================================
+        TaskFlowSettings: {
+            label: 'Configuration TaskFlow',
+            columns: [
+                { id: 'heuresParJour',          opts: dataColumn('Numeric') },
+                { id: 'uniteAffichageDefaut',    opts: dataColumn('Choice') },
+                { id: 'revision',                opts: dataColumn('Int') },
+                { id: 'updatedAt',               opts: dataColumn('DateTime') },
+                { id: 'updatedBy',               opts: dataColumn('Int') }
             ]
         },
 

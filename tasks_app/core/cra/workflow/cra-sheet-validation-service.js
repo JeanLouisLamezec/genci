@@ -18,6 +18,7 @@
 const workflow = require('./cra-sheet-workflow');
 const timesheetValidator = require('../../timesheets/timesheet-validator');
 const weeklySheet = require('./cra-weekly-sheet');
+const timeSettings = require('../../time/taskflow-time-settings');
 
 const SERVICE_ERROR_CODES = {
   GRIST_API_UNAVAILABLE: 'GRIST_API_UNAVAILABLE',
@@ -621,14 +622,19 @@ async function ensureWeeklySheetInternal(params) {
 async function loadWorkflowSnapshot(grist, sheetId, options = {}) {
   const includeEntries = options.includeEntries !== false;
   const includeCapacities = options.includeCapacities !== false;
-  const [teamData, sheetsData, entriesData, capacitiesData] = await Promise.all([
+  const [teamData, sheetsData, entriesData, capacitiesData, timeSettingsData] = await Promise.all([
     grist.docApi.fetchTable('Team'),
     grist.docApi.fetchTable('Feuilles'),
     includeEntries ? grist.docApi.fetchTable('TimeEntries') : Promise.resolve(null),
-    includeCapacities ? grist.docApi.fetchTable('MemberDailyCapacities') : Promise.resolve(null)
+    includeCapacities ? grist.docApi.fetchTable('MemberDailyCapacities') : Promise.resolve(null),
+    // Avant la migration v13, le comportement historique (7 h/j) est conservé.
+    grist.docApi.fetchTable('TaskFlowSettings').catch(() => null)
   ]);
 
   const team = columnarToRows(teamData);
+  const documentTimeSettings = timeSettings.normalizeSettings(
+    timeSettingsData ? columnarToRows(timeSettingsData)[0] : null
+  );
   const sheets = columnarToRows(sheetsData);
   const allEntries = entriesData ? columnarToRows(entriesData) : [];
   const allCapacities = capacitiesData ? columnarToRows(capacitiesData) : [];
@@ -688,7 +694,7 @@ async function loadWorkflowSnapshot(grist, sheetId, options = {}) {
     return idA - idB;
   });
 
-  const fingerprint = buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManagerId, memberCapacities);
+  const fingerprint = buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManagerId, memberCapacities, documentTimeSettings);
 
   return {
     team,
@@ -697,12 +703,13 @@ async function loadWorkflowSnapshot(grist, sheetId, options = {}) {
     timeEntries,
     allMemberWeekEntries,
     memberCapacities,
+    timeSettings: documentTimeSettings,
     directManagerId,
     fingerprint
   };
 }
 
-function buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManagerId, memberCapacities) {
+function buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManagerId, memberCapacities, documentTimeSettings) {
   const sheetData = {
     id: workflow.normalizeMemberId(sheet.id),
     membre: workflow.normalizeMemberId(sheet.membre),
@@ -750,6 +757,7 @@ function buildFingerprint(sheet, timeEntries, allMemberWeekEntries, directManage
     otherEntriesCount: otherEntries.length,
     otherEntriesHash,
     capacitiesHash,
+    timeSettings: timeSettings.normalizeSettings(documentTimeSettings),
     directManagerId
   });
 }
@@ -815,13 +823,11 @@ function normalizeCapacityValue(value) {
   return number;
 }
 
-function weeklyCapacityForMember(memberId, team) {
+function weeklyCapacityForMember(memberId, team, documentTimeSettings) {
   const member = (team || []).find(candidate => {
     return workflow.normalizeMemberId(candidate.id) === workflow.normalizeMemberId(memberId);
   });
-  const capacity = Number(member && member.capaciteHebdo);
-  // 0 est une capacité légitime (absence totale), donc pas de `|| 35`.
-  return Number.isFinite(capacity) && capacity >= 0 ? capacity : 35;
+  return timeSettings.weeklyCapacityForMember(member, documentTimeSettings);
 }
 
 function validateWeeklyActualHours(snapshot, timeEntryId, candidateHours) {
@@ -852,7 +858,7 @@ function validateWeeklyActualHours(snapshot, timeEntryId, candidateHours) {
 
   const result = timesheetValidator.validateWeeklyCapacity(
     entries,
-    weeklyCapacityForMember(snapshot.sheet.membre, snapshot.team)
+    weeklyCapacityForMember(snapshot.sheet.membre, snapshot.team, snapshot.timeSettings)
   );
   return Object.assign({
     code: result.valid ? null : (result.errors[0] && result.errors[0].code)
@@ -970,7 +976,7 @@ async function callFunctionalValidator(snapshot, grist) {
       (allMemberWeekEntries || timeEntries).map(entry => ({
         actualHours: actualHoursAfterSubmission(entry)
       })),
-      weeklyCapacityForMember(sheetMemberId, snapshot.team)
+      weeklyCapacityForMember(sheetMemberId, snapshot.team, snapshot.timeSettings)
     );
 
     return { 
