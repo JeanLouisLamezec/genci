@@ -9,13 +9,13 @@
 <script src="core/filters/filter-manager.js?v=20261008-cra-filter-toggle-v4"></script>
 <script src="core/cra/ui/cra-person-filter.js?v=20260830-filter-v2"></script>
 <script src="core/cra/ui/cra-filter-adapter.js?v=20261006-no-milestones"></script>
-<script src="core/cra/controller/cra-time-entry-controller.js?v=20261006-minimum-hours-v2"></script>
+<script src="core/cra/controller/cra-time-entry-controller.js?v=20261130-daily-time-limit-v3"></script>
 <script src="core/cra/loader/cra-data-loader.js?v=20261127-time-settings-v13"></script>
 <script src="core/generated/taskflow-planning-browser.js?v=20261127-time-settings-v13"></script>
 
 <script src="core/vendor/temporal-polyfill.js?v=20261015-temporal-v1"></script>
 <script>window.Temporal = window.Temporal || (window.temporal && window.temporal.Temporal);</script>
-<script src="core/generated/taskflow-cra-browser.js?v=20261127-time-settings-v13"></script>
+<script src="core/generated/taskflow-cra-browser.js?v=20261130-daily-time-limit-v14"></script>
 <script src="core/cra/workflow/cra-workflow-integration.js?v=20261005-submit-batching"></script>
 <script src="core/cra/export/cra-export-model.js?v=20261009-cra-export-settings-v2"></script>
 <script src="core/cra/export/cra-export-settings.js?v=20261009-cra-export-settings-v2"></script>
@@ -9869,7 +9869,7 @@ function renderSaisie() {
         // PHASE 5 : Utiliser les totaux affichés (propositions incluses)
         const totalDisplayed = taskWeekDisplayedHours(t.id, personId);
         const totalPlanned = taskWeekPlannedHours(t.id, personId);
-        html += '<td class="total" style="text-align:right;font-weight:700;padding-right:12px">' + (fmtQty(totalDisplayed) || '0')
+        html += '<td class="total" data-cra-total="task-week" style="text-align:right;font-weight:700;padding-right:12px"><span data-cra-total-value>' + (fmtQty(totalDisplayed) || '0') + '</span>'
           + (totalPlanned > 0 ? '<br><small style="color:var(--text-muted);font-weight:400">/ ' + fmtQty(totalPlanned) + ' prevu</small>' : '')
           + '</td></tr>';
       }
@@ -9882,7 +9882,7 @@ function renderSaisie() {
       const displayed = dayDisplayedHours(d, personId);
       const planned = dayPlannedHours(d, personId);
       const availability = dayAvailabilityInfo(d, personId);
-      html += '<td class="' + (availability.isReduced ? 'capacity-reduced' : '') + '" style="text-align:center;font-weight:600;padding:8px">' + (fmtQty(displayed) || '0')
+      html += '<td class="' + (availability.isReduced ? 'capacity-reduced' : '') + '" data-cra-total="day" data-day-ms="' + esc(String(d)) + '" style="text-align:center;font-weight:600;padding:8px"><span data-cra-total-value>' + (fmtQty(displayed) || '0') + '</span>'
         + ' <small class="qty-unit">' + unitAbbreviation() + '</small>'
         + (planned > 0 ? '<br><small style="color:var(--text-muted);font-size:.7rem;font-weight:400">' + fmtQty(planned) + ' prevu</small>' : '')
         + '</td>';
@@ -9890,7 +9890,7 @@ function renderSaisie() {
     // PHASE 5 : Utiliser les totaux affichés
     const weekDisplayed = weekDisplayedHours(personId);
     const weekPl = weekPlannedHours(personId);
-    html += '<td class="total" style="text-align:center;font-weight:700;padding:8px">' + (fmtQty(weekDisplayed) || '0')
+    html += '<td class="total" data-cra-total="week" style="text-align:center;font-weight:700;padding:8px"><span data-cra-total-value>' + (fmtQty(weekDisplayed) || '0') + '</span>'
       + ' <small class="qty-unit">' + unitAbbreviation() + '</small>'
       + (weekPl > 0 ? '<br><small style="color:var(--text-muted);font-weight:400">/ ' + fmtQty(weekPl) + ' prevu</small>' : '')
       + '</td></tr></tfoot></table>';
@@ -9934,6 +9934,7 @@ function bindCraDynamicActions(container) {
       const current = parseFrenchDecimal(input.value);
       const next = nextInputStepQty(current, direction);
       input.value = formatFrenchDecimal(next);
+      updateCraTotalsForCellStep(input, current, next);
       setCell(taskId, dayMs, personId, input.value);
       return;
     }
@@ -9968,6 +9969,33 @@ function bindCraDynamicActions(container) {
   container.addEventListener('change', changeHandler);
   container.__taskFlowCraClickHandler = clickHandler;
   container.__taskFlowCraChangeHandler = changeHandler;
+}
+
+// Les totaux sont purement visuels jusqu'au retour de l'écriture Grist : ils
+// réagissent au clic immédiatement, tandis que setCell conserve son contrôle
+// métier, son coalescing et sa restauration complète en cas de refus.
+function updateCraTotalsForCellStep(input, previousQty, nextQty) {
+  const previous = Number.isFinite(previousQty) ? previousQty : 0;
+  const next = Number.isFinite(nextQty) ? nextQty : 0;
+  const delta = next - previous;
+  if (!delta) return;
+
+  const cell = input && input.closest ? input.closest('td.day') : null;
+  const row = input && input.closest ? input.closest('tr') : null;
+  const table = input && input.closest ? input.closest('table') : null;
+  if (!cell || !row || !table) return;
+
+  const adjust = function(element) {
+    const value = element && element.querySelector('[data-cra-total-value]');
+    if (!value) return;
+    const current = parseFrenchDecimal(value.textContent);
+    const updated = Math.max(0, Math.round(((Number.isFinite(current) ? current : 0) + delta) * 100) / 100);
+    value.textContent = formatFrenchDecimal(updated);
+  };
+
+  adjust(row.querySelector('[data-cra-total="task-week"]'));
+  adjust(table.querySelector('[data-cra-total="day"][data-day-ms="' + input.dataset.dayMs + '"]'));
+  adjust(table.querySelector('[data-cra-total="week"]'));
 }
 
 function managerRetroactivePanelHtml(managerState) {
@@ -10118,7 +10146,7 @@ function createDemoGristAdapter() {
 // intentions par cellule et on les exécute séquentiellement ; seule la dernière
 // valeur stable est persistée pour une rafale de clics.
 const craCellWriteStates = new Map();
-const CRA_CELL_WRITE_DEBOUNCE_MS = 180;
+const CRA_CELL_WRITE_DEBOUNCE_MS = 75;
 
 function craCellWriteKey(taskId, dayMs, personId) {
   return [Number(personId), Number(taskId), Number(dayMs)].join(':');
@@ -10202,8 +10230,8 @@ async function performCraCellChange(taskId, dayMs, personId, qtyStr) {
           parseResult.hours
         );
         if (!correctionResult || !correctionResult.success) {
-          // L'adaptateur a déjà affiché le message métier. Ne jamais refléter
-          // localement une modification que le garde serveur a refusée.
+          // Ne jamais refléter localement une modification que le garde
+          // transactionnel a refusée.
           render();
           return;
         }
@@ -10277,6 +10305,7 @@ async function performCraCellChange(taskId, dayMs, personId, qtyStr) {
     sheets: S.feuilles,
     dailyCapacities: S.dailyCapacities || [],
     team: S.team || [],
+    timeSettings: S.timeSettings,
     grist: effectiveGrist,
     ensureWeeklySheet: !S.alone &&
       typeof TaskFlowCra !== 'undefined' &&
@@ -10288,7 +10317,13 @@ async function performCraCellChange(taskId, dayMs, personId, qtyStr) {
   
   // TRAITER LE RÉSULTAT
   if (!result.ok) {
-    if (result.code === 'INVALID_DISTRIBUTION_MODE') {
+    if (result.code === 'DAILY_CAPACITY_EXCEEDED') {
+      toast(
+        'Limite journalière dépassée : ' +
+        fmtQty(result.dailyTotalHours) + ' ' + unitAbbreviation() +
+        ' / ' + fmtQty(result.dailyCapacityHours) + ' ' + unitAbbreviation()
+      );
+    } else if (result.code === 'INVALID_DISTRIBUTION_MODE') {
       toast('Type de planification invalide sur l\'affectation');
     } else if (result.code === 'AMBIGUOUS_ACTIVE_ASSIGNMENT') {
       toast('Erreur : plusieurs affectations actives pour cette tâche');

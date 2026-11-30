@@ -31,9 +31,11 @@
 // arrivent après ce chargement et ne dépendent donc jamais de Date.setDate().
 let civilDate = null;
 let timesheetValidator = null;
+let documentTimeSettings = null;
 if (typeof module !== 'undefined' && module.exports) {
   civilDate = require('../../calendar/civil-date');
   timesheetValidator = require('../../timesheets/timesheet-validator');
+  documentTimeSettings = require('../../time/taskflow-time-settings');
 }
 
 function getCivilDate() {
@@ -56,6 +58,14 @@ function getTimesheetValidator() {
     globalThis.TaskFlowCra.validator
   ) {
     return globalThis.TaskFlowCra.validator;
+  }
+  return null;
+}
+
+function getDocumentTimeSettings() {
+  if (documentTimeSettings) return documentTimeSettings;
+  if (typeof globalThis !== 'undefined' && globalThis.TaskFlowTimeSettings) {
+    return globalThis.TaskFlowTimeSettings;
   }
   return null;
 }
@@ -849,6 +859,80 @@ function validateWeeklyActualHours(params) {
   }, result);
 }
 
+/**
+ * Vérifie le total réalisé d'un jour après remplacement de la cellule en
+ * cours. La limite est documentaire : une journée vaut toujours au plus
+ * `hoursPerDay`, indépendamment de la capacité prévisionnelle restante.
+ *
+ * Les capacités individuelles (temps partiel, absence…) continuent d'être
+ * vérifiées par le workflow de soumission ; ce garde empêche ici toute saisie
+ * supérieure à une journée de référence, y compris si elle est répartie sur
+ * plusieurs tâches.
+ */
+function validateDailyActualHours(params) {
+  const {
+    personId,
+    dateIso,
+    entries,
+    existingEntry,
+    candidateHours,
+    hoursPerDay
+  } = params || {};
+  const validator = getTimesheetValidator();
+  if (!validator || typeof validator.validateWeeklyCapacity !== 'function') {
+    return {
+      valid: false,
+      code: 'TIMESHEET_VALIDATOR_UNAVAILABLE',
+      errors: [{ code: 'TIMESHEET_VALIDATOR_UNAVAILABLE' }]
+    };
+  }
+
+  const timeSettings = getDocumentTimeSettings();
+  const normalizedSettings = timeSettings && typeof timeSettings.normalizeSettings === 'function'
+    ? timeSettings.normalizeSettings(hoursPerDay === undefined ? null : { hoursPerDay })
+    : { hoursPerDay: Number(hoursPerDay) };
+  const dailyLimit = Number(normalizedSettings.hoursPerDay);
+  if (!Number.isFinite(dailyLimit) || dailyLimit <= 0) {
+    return {
+      valid: false,
+      code: 'DAILY_CAPACITY_INVALID',
+      errors: [{ code: 'DAILY_CAPACITY_INVALID' }]
+    };
+  }
+
+  const targetId = existingEntry && Number(existingEntry.id);
+  let targetReplaced = false;
+  const dailyEntries = [];
+  for (const entry of entries || []) {
+    if (Number(entry.membre) !== Number(personId)) continue;
+    if (gristDateKey(entry.date) !== dateIso) continue;
+
+    if (Number.isFinite(targetId) && Number(entry.id) === targetId) {
+      dailyEntries.push({ actualHours: candidateHours });
+      targetReplaced = true;
+    } else if (hasExplicitActualHours(entry)) {
+      dailyEntries.push({ actualHours: Number(entry.heures) });
+    }
+  }
+
+  if (!targetReplaced && candidateHours > 0) {
+    dailyEntries.push({ actualHours: candidateHours });
+  }
+
+  // Le validateur utilise un calcul en centi-heures, commun au plafond
+  // hebdomadaire et donc insensible aux imprécisions des flottants.
+  const result = validator.validateWeeklyCapacity(dailyEntries, dailyLimit);
+  const error = result.errors && result.errors[0];
+  return Object.assign({
+    code: result.valid ? null : (error && error.code === 'WEEKLY_CAPACITY_EXCEEDED'
+      ? 'DAILY_CAPACITY_EXCEEDED'
+      : (error && error.code))
+  }, result, {
+    dailyTotalHours: result.weeklyTotalHours,
+    dailyCapacityHours: result.weeklyCapacityHours
+  });
+}
+
 function hasSuppressedCraPlannedHours(entry) {
   const plannedHours = Number(entry && entry.heuresPrevues) || 0;
   return plannedHours > 0 && plannedHours < MINIMUM_CRA_PREFILL_HOURS;
@@ -1201,6 +1285,7 @@ async function saveCraCellChangeInternal(input, dependencies) {
     sheets,
     dailyCapacities,
     team,
+    timeSettings,
     grist,
     ensureWeeklySheet
   } = dependencies;
@@ -1322,6 +1407,26 @@ async function saveCraCellChangeInternal(input, dependencies) {
   // Ce contrôle intervient avant toute création de feuille : une saisie
   // refusée ne doit pas produire d'effet de bord dans Feuilles. Le calcul
   // remplace la valeur de la cellule existante au lieu de l'additionner.
+  const dailyValidation = validateDailyActualHours({
+    personId,
+    dateIso,
+    entries,
+    existingEntry,
+    candidateHours: normalizedCraHours(hours),
+    hoursPerDay: timeSettings && timeSettings.hoursPerDay
+  });
+  if (!dailyValidation.valid) {
+    return {
+      ok: false,
+      action: 'blocked',
+      code: dailyValidation.code || 'DAILY_CAPACITY_EXCEEDED',
+      dailyTotalHours: dailyValidation.dailyTotalHours,
+      dailyCapacityHours: dailyValidation.dailyCapacityHours,
+      exceededBy: dailyValidation.exceededBy,
+      errors: dailyValidation.errors || []
+    };
+  }
+
   const weeklyValidation = validateWeeklyActualHours({
     personId,
     weekStartIso,
@@ -1663,6 +1768,7 @@ const CRAController = {
   extractAddedRecordId,
   dailyCapacityForPersonAndDate,
   weeklyCapacityForPerson,
+  validateDailyActualHours,
   validateWeeklyActualHours,
   hasExplicitActualHours,
   effectiveDisplayedHours,

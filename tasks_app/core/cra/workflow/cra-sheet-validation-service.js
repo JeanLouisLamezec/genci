@@ -865,6 +865,50 @@ function validateWeeklyActualHours(snapshot, timeEntryId, candidateHours) {
   }, result);
 }
 
+function validateDailyActualHours(snapshot, timeEntryId, candidateHours) {
+  if (!timesheetValidator || typeof timesheetValidator.validateWeeklyCapacity !== 'function') {
+    return {
+      valid: false,
+      code: SERVICE_ERROR_CODES.TIMESHEET_VALIDATOR_UNAVAILABLE,
+      errors: [{ code: SERVICE_ERROR_CODES.TIMESHEET_VALIDATOR_UNAVAILABLE }]
+    };
+  }
+
+  const target = (snapshot.timeEntries || []).find(function(entry) {
+    return workflow.normalizeMemberId(entry.id) === workflow.normalizeMemberId(timeEntryId);
+  });
+  if (!target) {
+    return {
+      valid: false,
+      code: 'TIME_ENTRY_NOT_FOUND',
+      errors: [{ code: 'TIME_ENTRY_NOT_FOUND' }]
+    };
+  }
+
+  const dateIso = workflow.gristDateToIso(target.date);
+  const entries = (snapshot.timeEntries || []).filter(function(entry) {
+    return workflow.gristDateToIso(entry.date) === dateIso;
+  }).map(function(entry) {
+    return {
+      actualHours: workflow.normalizeMemberId(entry.id) === workflow.normalizeMemberId(timeEntryId)
+        ? candidateHours
+        : actualHoursAfterSubmission(entry)
+    };
+  });
+  const result = timesheetValidator.validateWeeklyCapacity(
+    entries,
+    timeSettings.normalizeSettings(snapshot.timeSettings).hoursPerDay
+  );
+  const firstError = result.errors && result.errors[0];
+  return Object.assign({
+    code: result.valid ? null : (firstError && firstError.code === 'WEEKLY_CAPACITY_EXCEEDED'
+      ? 'DAILY_CAPACITY_EXCEEDED'
+      : (firstError && firstError.code)),
+    dailyTotalHours: result.weeklyTotalHours,
+    dailyCapacityHours: result.weeklyCapacityHours
+  }, result);
+}
+
 // Lors d'une soumission, le workflow matérialise une proposition de planning
 // dans `heures` quand aucun réalisé explicite n'existe. La validation doit
 // donc contrôler la valeur qui sera effectivement enregistrée, pas seulement
@@ -1604,6 +1648,22 @@ async function updateManagerActual(params) {
       };
     }
 
+    const dailyValidation1 = validateDailyActualHours(
+      snapshot1,
+      normalizedTimeEntryId,
+      numericHours
+    );
+    if (!dailyValidation1.valid) {
+      return {
+        success: false,
+        code: dailyValidation1.code || 'DAILY_CAPACITY_EXCEEDED',
+        reason: 'La capacité journalière serait dépassée',
+        sheetId,
+        transition: 'update_manager_actual',
+        validation: dailyValidation1
+      };
+    }
+
     const weeklyValidation1 = validateWeeklyActualHours(
       snapshot1,
       normalizedTimeEntryId,
@@ -1682,6 +1742,22 @@ async function updateManagerActual(params) {
 
     // La seconde lecture est la dernière barrière avant écriture. Elle couvre
     // une modification provenant d'une autre session entre les deux snapshots.
+    const dailyValidation2 = validateDailyActualHours(
+      snapshot2,
+      normalizedTimeEntryId,
+      numericHours
+    );
+    if (!dailyValidation2.valid) {
+      return {
+        success: false,
+        code: dailyValidation2.code || 'DAILY_CAPACITY_EXCEEDED',
+        reason: 'La capacité journalière a changé pendant la correction',
+        sheetId,
+        transition: 'update_manager_actual',
+        validation: dailyValidation2
+      };
+    }
+
     const weeklyValidation2 = validateWeeklyActualHours(
       snapshot2,
       normalizedTimeEntryId,

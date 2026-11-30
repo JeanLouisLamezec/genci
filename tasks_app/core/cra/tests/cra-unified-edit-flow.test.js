@@ -301,6 +301,7 @@ describe('workflow unifié de saisie CRA', () => {
 
   test('bloque une mise à jour qui ferait passer la semaine au-dessus de 35h', async () => {
     const deps = dependencies({
+      timeSettings: { hoursPerDay: 8 },
       entries: [
         { id: 80, tache: TASK_ID, membre: MEMBER_ID, date: ts(DATE_ISO), heures: 5, affectation: 40, feuille: 50 },
         { id: 81, tache: 8, membre: MEMBER_ID, date: ts('2026-08-24'), heures: 7, feuille: 50 },
@@ -351,6 +352,7 @@ describe('workflow unifié de saisie CRA', () => {
 
   test('bloque aussi une création qui dépasserait le plafond hebdomadaire', async () => {
     const deps = dependencies({
+      timeSettings: { hoursPerDay: 8 },
       entries: [
         { id: 81, tache: 8, membre: MEMBER_ID, date: ts('2026-08-24'), heures: 7, feuille: 50 },
         { id: 82, tache: 9, membre: MEMBER_ID, date: ts('2026-08-25'), heures: 7, feuille: 50 },
@@ -371,6 +373,39 @@ describe('workflow unifié de saisie CRA', () => {
       weeklyCapacityHours: 35
     });
     expect(deps.grist.docApi.applyUserActions).not.toHaveBeenCalled();
+  });
+
+  test('bloque une saisie qui dépasse la journée documentaire, même répartie entre plusieurs tâches', async () => {
+    const deps = dependencies({
+      timeSettings: { hoursPerDay: 8 },
+      entries: [
+        { id: 80, tache: TASK_ID, membre: MEMBER_ID, date: ts(DATE_ISO), heures: 4, affectation: 40, feuille: 50 },
+        { id: 81, tache: 8, membre: MEMBER_ID, date: ts(DATE_ISO), heures: 4, feuille: 50 }
+      ]
+    });
+
+    const result = await CRAController.saveCraCellChange({
+      taskId: TASK_ID, personId: MEMBER_ID, dateIso: DATE_ISO, hours: 4.5
+    }, deps);
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'DAILY_CAPACITY_EXCEEDED',
+      dailyTotalHours: 8.5,
+      dailyCapacityHours: 8,
+      exceededBy: 0.5
+    });
+    expect(deps.grist.docApi.applyUserActions).not.toHaveBeenCalled();
+  });
+
+  test('autorise exactement une journée configurée', async () => {
+    const deps = dependencies({ timeSettings: { hoursPerDay: 8 } });
+
+    const result = await CRAController.saveCraCellChange({
+      taskId: TASK_ID, personId: MEMBER_ID, dateIso: DATE_ISO, hours: 8
+    }, deps);
+
+    expect(result).toMatchObject({ ok: true, action: 'create' });
   });
 
   test('n’inclut pas les lignes seulement planifiées dans le plafond hebdomadaire', async () => {
