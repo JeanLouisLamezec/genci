@@ -74,8 +74,8 @@ td.day.prefilled input { color: var(--primary); font-weight: 600; }
 .cell-stepper button:disabled { cursor: default; opacity: .45; }
 .cra-unit-context { margin: -4px 0 10px; color: var(--text-muted); font-size: .72rem; }
 .qty-unit { color: var(--text-muted); font-size: .72rem; font-weight: 600; white-space: nowrap; }
-td.day.indispo-cell { background: var(--bg); }
-td.day.indispo-cell div { background: repeating-linear-gradient(45deg, var(--bg), var(--bg) 10px, color-mix(in srgb, var(--border) 30%, var(--bg)) 10px, color-mix(in srgb, var(--border) 30%, var(--bg)) 20px); }
+td.day.indispo-cell { background: color-mix(in srgb, var(--border) 52%, var(--bg)); }
+td.day.indispo-cell .cra-absence-cell { height: 38px; background: color-mix(in srgb, var(--border) 52%, var(--bg)); }
 td.today { background: color-mix(in srgb, var(--primary) 7%, transparent); }
 th.indispo { background: color-mix(in srgb, var(--warn) 15%, var(--card-bg)); color: var(--warn); }
 th.capacity-reduced { background: color-mix(in srgb, var(--warn) 12%, var(--card-bg)); color: var(--text); }
@@ -207,10 +207,6 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
     <span class="wlabel" id="wLabel"></span>
     <button class="wbtn" id="wNext" title="Semaine suivante">&rsaquo;</button>
     <button class="wbtn" id="wNow" title="Semaine courante">Auj.</button>
-  </div>
-  <div class="seg" id="unitSeg">
-    <button data-u="heures" class="active">h</button>
-    <button data-u="jours">j</button>
   </div>
   <button class="btn" id="submitBtn">Soumettre la semaine</button>
   <button class="btn ghost" id="timeSettingsBtn" title="Configurer la journée et l’unité" style="display:none">⚙ Temps</button>
@@ -9799,13 +9795,11 @@ function renderSaisie() {
     
     // En-tête de section
     html += '<div class="person-section" style="margin-bottom:24px;padding:16px;background:var(--card-bg);border:1px solid var(--border);border-radius:8px;page-break-inside:avoid">'
-      + '<h2 style="margin:0 0 12px 0;font-size:1.1rem;color:var(--primary);border-bottom:2px solid var(--primary);padding-bottom:8px">' + esc(person.nom) + '</h2>'
-      + '<div style="font-size:.8rem;color:var(--text-muted);margin-bottom:12px">Capacité: ' + (person.capaciteHebdo || 35) + 'h/semaine';
+      + '<h2 style="margin:0 0 12px 0;font-size:1.1rem;color:var(--primary);border-bottom:2px solid var(--primary);padding-bottom:8px">' + esc(person.nom) + '</h2>';
     
     if (st !== 'brouillon') {
-      html += ' | Statut: <span class="fbadge ' + safeSheetStatusClass(st) + '">' + esc(st) + '</span>';
+      html += '<div style="font-size:.8rem;color:var(--text-muted);margin-bottom:12px">Statut: <span class="fbadge ' + safeSheetStatusClass(st) + '">' + esc(st) + '</span></div>';
     }
-    html += '</div>';
     html += '<div class="cra-unit-context">Saisie en <strong>' + esc(unitLabel()) + ' (' + unitAbbreviation() + ')</strong>.</div>';
     
     // Grille pour cette personne
@@ -9848,8 +9842,7 @@ function renderSaisie() {
           
           let cellHtml = '<td class="' + tdClass + '">';
           if (isDayIndispo) {
-            cellHtml += '<div style="height:38px;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text-muted);font-size:.75rem">' 
-              + esc(shortAvailabilityLabel(availability.label)) + '</div>';
+            cellHtml += '<div class="cra-absence-cell" aria-label="Absence"></div>';
           } else {
             // PHASE 5 : Utiliser displayedHours et fmtInputQty
             const cellData = ' data-task-id="' + safeRecordId(t.id) + '" data-day-ms="' + esc(String(d)) + '" data-person-id="' + safeRecordId(personId) + '"';
@@ -10511,10 +10504,6 @@ document.getElementById('wNow').onclick = () => {
   if (S.filterManager) S.filterManager.setData({ tasks: S.tasks });
   render();
 };
-document.getElementById('unitSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('#unitSeg button').forEach(x => x.classList.remove('active'));
-  b.classList.add('active'); S.unit = b.dataset.u; render();
-});
 document.getElementById('tabSeg').querySelectorAll('button').forEach(b => b.onclick = () => { S.tab = b.dataset.t; render(); });
 
 async function loadDocumentTimeSettings() {
@@ -10532,9 +10521,6 @@ function applyDocumentTimeSettings(settings) {
       capaciteHebdo: S.capacityOverrideByMember[member.id]
     }, S.timeSettings)
   }));
-  document.querySelectorAll('#unitSeg button').forEach(button => {
-    button.classList.toggle('active', button.dataset.u === S.unit);
-  });
 }
 
 const timeSettingsUi = { open: false, busy: false, lastFocusedElement: null };
