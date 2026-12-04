@@ -10,7 +10,7 @@
 
   var DEFAULT_DURATIONS = {
     success: 4000,
-    error: 8000,
+    error: 45000,
     warning: 8000,
     info: 8000
   };

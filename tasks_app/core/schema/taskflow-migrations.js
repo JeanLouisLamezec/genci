@@ -20,6 +20,7 @@
  * Version 11: Projection formulée des capacités quotidiennes
  * Version 12: Configuration documentaire des exports CRA
  * Version 13: Configuration centralisée des unités et de la journée de travail
+ * Version 14: Indisponibilités prévisionnelles et état de cohérence du plan
  * ============================================================================ */
 
 (function (global) {
@@ -1245,6 +1246,117 @@
     }
 
     // ========================================================================
+    // MIGRATION V13 → V14 — Indisponibilités prévisionnelles et état du plan
+    // ========================================================================
+
+    async function migrateToV14(grist, metadata) {
+        log('Migration v13 → v14: planned-unavailability-and-planning-state-v14');
+
+        var docApi = getDocApi(grist);
+        var existingTables = metadata.tablesByName || {};
+        var existingColumns = metadata.columnsByKey || {};
+        var actions = [];
+        var actionsExecuted = 0;
+        var tableDefinitions = {
+            IndisponibilitesPrevisionnelles: [
+                { id: 'membre', type: 'Ref:Team' },
+                { id: 'dateDebut', type: 'Date' },
+                { id: 'dateFin', type: 'Date' },
+                { id: 'type', type: 'Choice' }
+            ],
+            MemberPlanningState: [
+                { id: 'membre', type: 'Ref:Team' },
+                { id: 'inputFingerprint', type: 'Text' },
+                { id: 'plannedAt', type: 'DateTime' },
+                { id: 'plannedFrom', type: 'Date' },
+                { id: 'plannedTo', type: 'Date' },
+                { id: 'status', type: 'Choice' },
+                { id: 'lockToken', type: 'Text' },
+                { id: 'lockExpiresAt', type: 'DateTime' },
+                { id: 'lastError', type: 'Text' },
+                { id: 'revision', type: 'Int' }
+            ]
+        };
+
+        Object.keys(tableDefinitions).forEach(function(tableName) {
+            var columns = tableDefinitions[tableName];
+            if (!existingTables[tableName]) {
+                actions.push(['AddTable', tableName, columns.map(function(column) {
+                    return { id: column.id, type: column.type, isFormula: false };
+                })]);
+                return;
+            }
+            columns.forEach(function(column) {
+                if (!existingColumns[tableName + '.' + column.id]) {
+                    actions.push(['AddColumn', tableName, column.id, {
+                        type: column.type,
+                        isFormula: false
+                    }]);
+                }
+            });
+        });
+
+        // Les formules de capacité référencent la nouvelle table : la créer ou
+        // la réparer d'abord, puis seulement modifier les formules. Cette
+        // séquence garde une migration interrompue réexécutable sans formule
+        // pointant vers une table absente.
+        if (actions.length > 0) {
+            await docApi.applyUserActions(actions);
+            actionsExecuted += actions.length;
+            metadata = await loadMigrationMetadata(grist);
+            existingTables = metadata.tablesByName || {};
+            existingColumns = metadata.columnsByKey || {};
+        }
+
+        if (!existingTables.MemberDailyCapacities) {
+            throw new Error('PLANNED_UNAVAILABILITY_CAPACITY_TABLE_MISSING: MemberDailyCapacities est requise');
+        }
+        if (!SCHEMA || !SCHEMA.formulas || !SCHEMA.formulas.MemberDailyCapacities) {
+            throw new Error('PLANNED_UNAVAILABILITY_SCHEMA_MISSING: Les formules de capacité sont absentes du schéma');
+        }
+
+        var formulaActions = [];
+        ['disponibiliteRatio', 'motifIndisponibilite'].forEach(function(columnId) {
+            var key = 'MemberDailyCapacities.' + columnId;
+            var current = existingColumns[key];
+            var expectedFormula = SCHEMA.formulas.MemberDailyCapacities[columnId];
+            var expectedType = columnId === 'motifIndisponibilite' ? 'Text' : 'Numeric';
+
+            if (!current) {
+                formulaActions.push(['AddColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+                return;
+            }
+            if (current.type && current.type !== 'Any' && current.type !== expectedType) {
+                throw new Error('PLANNED_UNAVAILABILITY_TYPE_MISMATCH: ' + key + ' doit être de type ' + expectedType);
+            }
+            if (!current.isFormula || current.formula !== expectedFormula) {
+                formulaActions.push(['ModifyColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+            }
+        });
+
+        if (formulaActions.length > 0) {
+            await docApi.applyUserActions(formulaActions);
+            actionsExecuted += formulaActions.length;
+            metadata = await loadMigrationMetadata(grist);
+        }
+
+        return {
+            success: true,
+            message: 'Migration v14 appliquée',
+            actionsExecuted: actionsExecuted,
+            metadata: metadata
+        };
+    }
+
+    // ========================================================================
     // LISTE DES MIGRATIONS
     // ========================================================================
     
@@ -1320,6 +1432,12 @@
             name: 'document-time-settings-v13',
             description: 'Centralisation de la journée de travail et de l’unité d’affichage',
             run: migrateToV13
+        },
+        {
+            version: 14,
+            name: 'planned-unavailability-and-planning-state-v14',
+            description: 'Ajout des indisponibilités prévisionnelles et de l’état de cohérence du plan',
+            run: migrateToV14
         }
     ];
 

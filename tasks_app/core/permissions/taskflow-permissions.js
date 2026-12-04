@@ -35,7 +35,9 @@
         'UserFilters',
         'TaskAssignments',
         'Disponibilites',
+        'IndisponibilitesPrevisionnelles',
         'MemberDailyCapacities',
+        'MemberPlanningState',
         'TaskFlowSettings',
         'CRAExportSettings',
         'TaskFlow_Meta',
@@ -49,7 +51,9 @@
     // mutation les vise afin de ne pas ralentir chaque écriture ordinaire.
     var OPTIONAL_PERMISSION_DATA_TABLES = [
         'Disponibilites',
+        'IndisponibilitesPrevisionnelles',
         'MemberDailyCapacities',
+        'MemberPlanningState',
         'TaskFlow_Meta',
         'TaskFlowIdentityProbe',
         'Competences'
@@ -170,7 +174,9 @@
                 TaskAssignments: (data.TaskAssignments || data.taskAssignments || []).slice(),
                 UserFilters: (data.UserFilters || data.userFilters || []).slice(),
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
+                IndisponibilitesPrevisionnelles: (data.IndisponibilitesPrevisionnelles || data.indisponibilitesPrevisionnelles || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
+                MemberPlanningState: (data.MemberPlanningState || data.memberPlanningState || []).slice(),
                 TaskFlowSettings: (data.TaskFlowSettings || data.taskFlowSettings || []).slice(),
                 CRAExportSettings: (data.CRAExportSettings || data.craExportSettings || []).slice(),
                 TaskFlow_Meta: (data.TaskFlow_Meta || data.taskFlowMeta || []).slice(),
@@ -214,7 +220,9 @@
                 TaskAssignments: indexById(snapshot.tables.TaskAssignments),
                 UserFilters: indexById(snapshot.tables.UserFilters),
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
+                IndisponibilitesPrevisionnelles: indexById(snapshot.tables.IndisponibilitesPrevisionnelles),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
+                MemberPlanningState: indexById(snapshot.tables.MemberPlanningState),
                 TaskFlowSettings: indexById(snapshot.tables.TaskFlowSettings),
                 TaskFlow_Meta: indexById(snapshot.tables.TaskFlow_Meta),
                 TaskFlowIdentityProbe: indexById(snapshot.tables.TaskFlowIdentityProbe),
@@ -864,6 +872,32 @@
         return allow('MEMBER_SCOPE_AVAILABILITY');
     }
 
+    function canMutatePlannedUnavailability(snapshot) {
+        return actorIsAdmin(snapshot)
+            ? allow('ADMIN')
+            : deny('PLANNED_UNAVAILABILITY_ADMIN_REQUIRED', 'Les indisponibilités prévisionnelles sont gérées par les administrateurs.');
+    }
+
+    function canMutatePlanningState(snapshot, kind, current, proposed) {
+        var next = Object.assign({}, current || {}, proposed || {});
+        var memberId = normalizeId(next.membre || (current && current.membre));
+        if (!canManageMember(snapshot, memberId)) {
+            return deny('PLANNING_STATE_MEMBER_SCOPE_FORBIDDEN', 'Vous ne pouvez synchroniser que votre plan ou celui de vos collaborateurs directs.');
+        }
+        var allowedFields = [
+            'membre', 'inputFingerprint', 'plannedAt', 'plannedFrom', 'plannedTo',
+            'status', 'lockToken', 'lockExpiresAt', 'lastError', 'revision'
+        ];
+        if (!hasOnlyFields(proposed || {}, allowedFields)) {
+            return deny('PLANNING_STATE_FIELDS_FORBIDDEN', 'Les champs de l’état de planification ne correspondent pas au contrat attendu.');
+        }
+        if (kind === 'update' && Object.prototype.hasOwnProperty.call(proposed || {}, 'membre') &&
+            normalizeId(proposed.membre) !== normalizeId(current && current.membre)) {
+            return deny('PLANNING_STATE_MEMBER_CHANGE_FORBIDDEN', 'Le membre d’un état de planification ne peut pas être modifié.');
+        }
+        return allow('MEMBER_SCOPE_PLANNING_STATE');
+    }
+
     function canManageCapacityMember(snapshot, memberId) {
         memberId = normalizeId(memberId);
         if (canManageMember(snapshot, memberId)) return true;
@@ -943,8 +977,16 @@
             return canMutateAvailability(snapshot, kind, current, proposed);
         }
 
+        if (table === 'IndisponibilitesPrevisionnelles') {
+            return canMutatePlannedUnavailability(snapshot);
+        }
+
         if (table === 'MemberDailyCapacities') {
             return canMutateDailyCapacity(snapshot, kind, current, proposed);
+        }
+
+        if (table === 'MemberPlanningState') {
+            return canMutatePlanningState(snapshot, kind, current, proposed);
         }
 
         if (table === 'TaskFlowIdentityProbe') {

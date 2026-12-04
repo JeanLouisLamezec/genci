@@ -19,6 +19,7 @@ describe('Member Planning Orchestrator - Commit et actions Grist', function() {
       'Feuilles': ['id', 'membre', 'semaine', 'statut'],
       'Disponibilites': ['id', 'membre', 'type', 'dateDebut', 'dateFin', 'dispo'],
       'MemberDailyCapacities': ['id', 'membre', 'date', 'capaciteTheorique', 'disponibiliteRatio', 'capaciteDisponible', 'absenceHeures', 'source', 'revision'],
+      'MemberPlanningState': ['id', 'membre', 'inputFingerprint', 'plannedAt', 'plannedFrom', 'plannedTo', 'status', 'lockToken', 'lockExpiresAt', 'lastError', 'revision'],
       'TaskFlow_Meta': ['id', 'schemaVersion'],
       '_grist_Tables': ['id', 'tableId'],
       '_grist_Tables_column': ['id', 'parentId', 'colId', 'isFormula', 'formula']
@@ -136,15 +137,58 @@ describe('Member Planning Orchestrator - Commit et actions Grist', function() {
     expect(commitResult.totalActionsExecuted).toBe(5);
     
     var appliedActions = mockGrist.docApi.getAppliedActions();
-    expect(appliedActions.length).toBe(5);
+    var timeEntryActions = appliedActions.filter(function(action) {
+      return action[1] === 'TimeEntries';
+    });
+    expect(timeEntryActions.length).toBe(5);
     
-    for (var i = 0; i < appliedActions.length; i++) {
-      var action = appliedActions[i];
+    for (var i = 0; i < timeEntryActions.length; i++) {
+      var action = timeEntryActions[i];
       expect(action[0]).toBe('AddRecord');
       expect(action[1]).toBe('TimeEntries');
       expect(action[3].heuresPrevues).toBe(7);
       expect(action[3].affectation).toBe(1);
     }
+  });
+
+  it('mémorise l’empreinte seulement après un commit complet', async function() {
+    var monday = new Date(Date.UTC(2026, 6, 20)).getTime() / 1000;
+    var friday = new Date(Date.UTC(2026, 6, 24)).getTime() / 1000;
+    var mockGrist = createMockGristWithData({
+      'Team': [{ id: 1, nom: 'Alice', capaciteHebdo: 35 }],
+      'TaskAssignments': [{ id: 1, tache: 1, membre: 1, heuresAllouees: 35, dateDebut: monday, dateFin: friday, actif: true, modeRepartition: 'uniforme' }],
+      'Tasks': [{ id: 1, titre: 'Tâche A' }],
+      'TimeEntries': [],
+      'Feuilles': [],
+      'Disponibilites': [],
+      'MemberPlanningState': [],
+      'MemberDailyCapacities': [
+        { id: 1, membre: 1, date: monday, capaciteTheorique: 7, capaciteDisponible: 7, disponibiliteRatio: 1 },
+        { id: 2, membre: 1, date: monday + 86400, capaciteTheorique: 7, capaciteDisponible: 7, disponibiliteRatio: 1 },
+        { id: 3, membre: 1, date: monday + 2 * 86400, capaciteTheorique: 7, capaciteDisponible: 7, disponibiliteRatio: 1 },
+        { id: 4, membre: 1, date: monday + 3 * 86400, capaciteTheorique: 7, capaciteDisponible: 7, disponibiliteRatio: 1 },
+        { id: 5, membre: 1, date: friday, capaciteTheorique: 7, capaciteDisponible: 7, disponibiliteRatio: 1 }
+      ]
+    });
+
+    var orchestrator = createMemberPlanningOrchestrator(mockGrist);
+    var preview = await orchestrator.previewMember(1, { todayIso: '2026-07-20' });
+    expect(mockGrist.docApi.getAppliedActions().length).toBe(0);
+
+    var result = await orchestrator.commitMember(1, preview, {
+      todayIso: '2026-07-20',
+      nowUnixSeconds: monday
+    });
+    expect(result.success).toBe(true);
+
+    var stateAction = mockGrist.docApi.getAppliedActions().find(function(action) {
+      return action[0] === 'AddRecord' && action[1] === 'MemberPlanningState';
+    });
+    expect(stateAction).toBeDefined();
+    expect(stateAction[3].membre).toBe(1);
+    expect(stateAction[3].status).toBe('idle');
+    expect(typeof stateAction[3].inputFingerprint).toBe('string');
+    expect(stateAction[3].inputFingerprint.length > 0).toBe(true);
   });
 
   it('ne génère jamais d écriture de colonne formule pour les capacités v11', async function() {
@@ -210,6 +254,9 @@ describe('Member Planning Orchestrator - Commit et actions Grist', function() {
 
     expect(commitResult.success).toBe(true);
     expect(mockGrist.docApi.getFetchCount('MemberDailyCapacities')).toBe(2);
+    expect(mockGrist.docApi.getAppliedActions().some(function(action) {
+      return action[1] === 'MemberPlanningState';
+    })).toBe(false);
   });
   
   it('Scénario 6: Idempotence - deuxième commit = 0 action', async function() {

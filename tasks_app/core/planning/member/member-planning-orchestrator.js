@@ -154,6 +154,65 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     }
     return null;
   }
+
+  /**
+   * Empreinte des seules entrées qui déterminent une distribution prévisionnelle.
+   * Les TimeEntries prévues ne sont volontairement pas incluses : elles sont le
+   * résultat du plan, les inclure provoquerait une replanification en boucle
+   * après chaque commit. Les capacités formulées portent déjà la synthèse des
+   * indisponibilités SIRH et prévisionnelles.
+   */
+  function planningInputFingerprint(memberId, assignments, capacities) {
+    var normalizedMemberId = Number(memberId);
+    var activeAssignments = (assignments || []).filter(function(assignment) {
+      return Number(assignment && (assignment.membre || assignment.memberId)) === normalizedMemberId &&
+        assignment.actif !== false &&
+        assignment.active !== false;
+    }).map(function(assignment) {
+      return {
+        id: Number(assignment.id),
+        heuresAllouees: Number(assignment.heuresAllouees || assignment.allocatedHours || 0),
+        dateDebut: gristDateToIso(assignment.dateDebut || assignment.startDate) || '',
+        dateFin: gristDateToIso(assignment.dateFin || assignment.endDate) || '',
+        modeRepartition: String(assignment.modeRepartition || assignment.distributionMode || '')
+      };
+    }).filter(function(assignment) {
+      return assignment.id && assignment.dateDebut && assignment.dateFin;
+    }).sort(function(left, right) { return left.id - right.id; });
+
+    // Seules les capacités couvertes par une affectation active ont une
+    // incidence sur le résultat. Cela évite qu'un nettoyage de lignes hors
+    // période marque artificiellement le plan comme obsolète.
+    function capacityIsRelevant(capacity) {
+      var date = gristDateToIso(capacity && capacity.date);
+      if (!date) return false;
+      return activeAssignments.some(function(assignment) {
+        return date >= assignment.dateDebut && date <= assignment.dateFin;
+      });
+    }
+
+    var relevantCapacities = (capacities || []).filter(function(capacity) {
+      return Number(capacity && (capacity.membre || capacity.memberId)) === normalizedMemberId &&
+        capacityIsRelevant(capacity);
+    }).map(function(capacity) {
+      return {
+        date: gristDateToIso(capacity.date) || '',
+        capaciteTheorique: Number(capacity.capaciteTheorique || capacity.baseCapacityHours || 0),
+        capaciteDisponible: Number(capacity.capaciteDisponible || capacity.availableCapacityHours || 0),
+        disponibiliteRatio: capacity.disponibiliteRatio == null ? 1 : Number(capacity.disponibiliteRatio)
+      };
+    }).sort(function(left, right) { return left.date.localeCompare(right.date); });
+
+    return [
+      'v1',
+      activeAssignments.map(function(assignment) {
+        return ['A', assignment.id, assignment.heuresAllouees, assignment.dateDebut, assignment.dateFin, assignment.modeRepartition].join(':');
+      }).join('|'),
+      relevantCapacities.map(function(capacity) {
+        return ['C', capacity.date, capacity.capaciteTheorique, capacity.capaciteDisponible, capacity.disponibiliteRatio].join(':');
+      }).join('|')
+    ].join('||');
+  }
   
   /**
    * Convertit une date ISO UTC (YYYY-MM-DD) en timestamp Grist
@@ -606,6 +665,95 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       if (logEnabled && console) {
         console.log('[MemberPlanningOrchestrator]', message);
       }
+    }
+
+    function planningStateRows(table) {
+      return columnarToRows(table || {}).filter(function(row) {
+        return row && Number(row.membre) > 0;
+      });
+    }
+
+    async function loadPlanningSyncStatus(memberIds) {
+      var uniqueMemberIds = Array.from(new Set((memberIds || []).map(Number).filter(function(id) {
+        return Number.isInteger(id) && id > 0;
+      })));
+      if (!uniqueMemberIds.length) return [];
+
+      var tables;
+      try {
+        tables = await Promise.all([
+          grist.docApi.fetchTable('TaskAssignments'),
+          grist.docApi.fetchTable('MemberDailyCapacities'),
+          grist.docApi.fetchTable('MemberPlanningState')
+        ]);
+      } catch (error) {
+        // Un document pas encore migré ne doit jamais déclencher un recalcul
+        // aveugle : il sera pris en charge à la prochaine ouverture après v14.
+        log('État de synchronisation indisponible: ' + error.message);
+        return uniqueMemberIds.map(function(memberId) {
+          return { memberId: memberId, available: false, stale: false, reason: 'STATE_UNAVAILABLE' };
+        });
+      }
+
+      var assignments = columnarToRows(tables[0]);
+      var capacities = columnarToRows(tables[1]);
+      var statesByMember = new Map();
+      planningStateRows(tables[2]).forEach(function(row) {
+        statesByMember.set(Number(row.membre), row);
+      });
+
+      return uniqueMemberIds.map(function(memberId) {
+        var fingerprint = planningInputFingerprint(memberId, assignments, capacities);
+        var state = statesByMember.get(memberId) || null;
+        var activeAssignments = assignments.some(function(assignment) {
+          return Number(assignment && assignment.membre) === memberId && assignment.actif !== false;
+        });
+        return {
+          memberId: memberId,
+          available: true,
+          hasActiveAssignments: activeAssignments,
+          fingerprint: fingerprint,
+          state: state,
+          stale: activeAssignments && (!state || state.inputFingerprint !== fingerprint)
+        };
+      });
+    }
+
+    async function persistPlanningState(memberId, data, period, options) {
+      options = options || {};
+      var stateTable = await grist.docApi.fetchTable('MemberPlanningState');
+      // Compatibilité avec les documents et doubles de test encore en v13 :
+      // l’absence de colonne signifie que la migration v14 n’est pas active.
+      if (!stateTable || !Array.isArray(stateTable.membre)) {
+        return { success: true, skipped: true, reason: 'STATE_TABLE_UNAVAILABLE' };
+      }
+      var rows = planningStateRows(stateTable);
+      var existing = rows.find(function(row) { return Number(row.membre) === Number(memberId); }) || null;
+      var fingerprint = planningInputFingerprint(memberId, data.assignments, data.capacities);
+      var now = Number(options.nowUnixSeconds);
+      if (!Number.isFinite(now)) now = Math.floor(Date.now() / 1000);
+      var fields = {
+        membre: Number(memberId),
+        inputFingerprint: fingerprint,
+        plannedAt: now,
+        plannedFrom: isoToGristDate(period && period.dateFrom),
+        plannedTo: isoToGristDate(period && period.dateTo),
+        status: 'idle',
+        lockToken: null,
+        lockExpiresAt: null,
+        lastError: null,
+        revision: Number(existing && existing.revision || 0) + 1
+      };
+
+      if (existing && existing.inputFingerprint === fingerprint && existing.status === 'idle') {
+        return { success: true, skipped: true, fingerprint: fingerprint };
+      }
+
+      await grist.docApi.applyUserActions([existing
+        ? ['UpdateRecord', 'MemberPlanningState', existing.id, fields]
+        : ['AddRecord', 'MemberPlanningState', null, fields]
+      ]);
+      return { success: true, fingerprint: fingerprint, stateId: existing && existing.id || null };
     }
     
     /**
@@ -2000,6 +2148,26 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         var totalActions = phases.capacityUpsert.actionsExecuted + 
                           phases.timeEntryReconciliation.actionsExecuted + 
                           phases.capacityCleanup.actionsExecuted;
+
+        // L’état persistant est écrit seulement après le commit intégral. Il
+        // sert à détecter au prochain affichage du Plan qu’une disponibilité
+        // (SIRH ou prévisionnelle) a modifié les capacités. Son échec ne remet
+        // pas en cause les écritures métier déjà réalisées ; il provoquera au
+        // pire une nouvelle vérification à la prochaine ouverture.
+        var planningStateWarning = null;
+        if (!targetAssignmentIdSet) {
+          try {
+            await persistPlanningState(memberId, refreshedData, refreshedPeriod, options);
+          } catch (stateError) {
+            planningStateWarning = stateError.message || String(stateError);
+            log('État de planification non enregistré: ' + planningStateWarning);
+          }
+        } else {
+          // Une replanification déclenchée depuis le Gantt peut ne couvrir que
+          // certaines affectations. Elle ne peut donc pas certifier que le
+          // plan global du membre est cohérent avec ses disponibilités.
+          log('État de planification global conservé après recalcul ciblé');
+        }
         
         log('Commit terminé : ' + totalActions + ' actions totales');
         
@@ -2008,7 +2176,8 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           memberId: memberId,
           phases: phases,
           totalActionsExecuted: totalActions,
-          code: 'SUCCESS'
+          code: 'SUCCESS',
+          planningStateWarning: planningStateWarning
         };
         
       } catch (e) {
@@ -2500,6 +2669,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       replanTasks: replanTasks,
       replanMemberAfterAvailabilityChange: replanMemberAfterAvailabilityChange,
       loadMemberData: loadMemberData,
+      loadPlanningSyncStatus: loadPlanningSyncStatus,
       createCapacityRegistry: createCapacityRegistry
     };
   }
@@ -2509,6 +2679,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     module.exports = {
       createMemberPlanningOrchestrator: createMemberPlanningOrchestrator,
       createCapacityRegistry: createCapacityRegistry,
+      planningInputFingerprint: planningInputFingerprint,
       sortAssignments: sortAssignments,
       materializedAssignmentsOnly: materializedAssignmentsOnly
     };

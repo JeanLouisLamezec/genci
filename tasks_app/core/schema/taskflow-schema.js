@@ -37,17 +37,18 @@
     }
 
     // Version courante du schéma
-    var SCHEMA_VERSION = 13;
+    var SCHEMA_VERSION = 14;
 
-    // Projection quotidienne v11. Ces formules ne consultent que les faits
-    // d'indisponibilité actifs du membre pour la date de la ligne : aucune
-    // itération sur la table complète n'est autorisée dans cette projection.
+    // Projection quotidienne v14. Les indisponibilités réelles restent la
+    // source prioritaire. Les indisponibilités prévisionnelles ne sont prises
+    // en compte qu'en repli, pour conserver la valeur réellement connue quand
+    // les deux sources se recouvrent.
     var MEMBER_DAILY_CAPACITY_FORMULAS = {
         capaciteTheorique: 'settings = TaskFlowSettings.lookupOne()\ndefaultWeekly = (settings.heuresParJour * 5) if settings and settings.heuresParJour is not None else 35\nweekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else defaultWeekly\nweekly / 5 if $date and $date.weekday() < 5 else 0',
-        disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nmin(ratios) if ratios else 1',
+        disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionActive = bool($date) and any(p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin for p in previsions)\nmin(ratios) if ratios else (1 if facts else (0 if previsionActive else 1))',
         capaciteDisponible: 'round(($capaciteTheorique or 0) * ($disponibiliteRatio if $disponibiliteRatio is not None else 1), 2)',
         absenceHeures: 'round(max(0, ($capaciteTheorique or 0) - ($capaciteDisponible or 0)), 2)',
-        motifIndisponibilite: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\n", ".join(sorted(set(fact.type for fact in facts if fact.type)))'
+        motifIndisponibilite: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionTypes = ["Prévision : " + (p.type or "Indisponibilité") for p in previsions if $date and p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin]\n", ".join(sorted(set(fact.type for fact in facts if fact.type))) if facts else ", ".join(sorted(set(previsionTypes)))'
     };
 
     // Ordre de création des tables (important pour les dépendances)
@@ -63,8 +64,10 @@
         'Actions',
         'KanbanSteps',
         'Disponibilites',
+        'IndisponibilitesPrevisionnelles',
         'MemberCapacityCoverage',
         'MemberDailyCapacities',
+        'MemberPlanningState',
         'Feuilles',
         'TimeEntries',
         'TaskFlowIdentityProbe',
@@ -287,6 +290,19 @@
         },
 
         // =========================================================================
+        // IndisponibilitesPrevisionnelles — Absences futures saisies manuellement
+        // =========================================================================
+        IndisponibilitesPrevisionnelles: {
+            label: 'Indisponibilités prévisionnelles',
+            columns: [
+                { id: 'membre',       opts: refColumn('Team') },
+                { id: 'dateDebut',    opts: dataColumn('Date') },
+                { id: 'dateFin',      opts: dataColumn('Date') },
+                { id: 'type',         opts: dataColumn('Choice') }
+            ]
+        },
+
+        // =========================================================================
         // MemberCapacityCoverage — Index des périodes de calendrier matérialisées
         // =========================================================================
         MemberCapacityCoverage: {
@@ -317,6 +333,25 @@
                 { id: 'revision',           opts: dataColumn('Int') },
                 { id: 'sourceUpdatedAt',    opts: dataColumn('DateTime') },
                 { id: 'commentaire',        opts: dataColumn('Text') }
+            ]
+        },
+
+        // =========================================================================
+        // MemberPlanningState — Etat de cohérence du dernier plan par membre
+        // =========================================================================
+        MemberPlanningState: {
+            label: 'État des planifications',
+            columns: [
+                { id: 'membre',           opts: refColumn('Team') },
+                { id: 'inputFingerprint', opts: dataColumn('Text') },
+                { id: 'plannedAt',        opts: dataColumn('DateTime') },
+                { id: 'plannedFrom',      opts: dataColumn('Date') },
+                { id: 'plannedTo',        opts: dataColumn('Date') },
+                { id: 'status',           opts: dataColumn('Choice') },
+                { id: 'lockToken',        opts: dataColumn('Text') },
+                { id: 'lockExpiresAt',    opts: dataColumn('DateTime') },
+                { id: 'lastError',        opts: dataColumn('Text') },
+                { id: 'revision',         opts: dataColumn('Int') }
             ]
         },
 
@@ -500,9 +535,15 @@
         
         // Disponibilites refs
         { table: 'Disponibilites', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' },
+
+        // IndisponibilitesPrevisionnelles refs
+        { table: 'IndisponibilitesPrevisionnelles', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' },
         
         // MemberDailyCapacities refs
         { table: 'MemberDailyCapacities', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' },
+
+        // MemberPlanningState refs
+        { table: 'MemberPlanningState', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' },
 
         // MemberCapacityCoverage refs
         { table: 'MemberCapacityCoverage', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' }
@@ -562,6 +603,8 @@
         'Feuilles.statut': ['brouillon', 'soumis', 'valide', 'rejete', 'correction_manager'],
         'Disponibilites.type': ['conge', 'maladie', 'ferie', 'formation', 'temps_partiel', 'autre'],
         'Disponibilites.origine': ['manuel', 'logiciel_metier'],
+        'IndisponibilitesPrevisionnelles.type': ['conge_previsionnel', 'fermeture_collective', 'autre'],
+        'MemberPlanningState.status': ['idle', 'running', 'error'],
         'Competences.categorie': ['technique', 'fonctionnel', 'transverse']
     };
 

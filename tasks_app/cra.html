@@ -323,7 +323,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
 
   var DEFAULT_DURATIONS = {
     success: 4000,
-    error: 8000,
+    error: 45000,
     warning: 8000,
     info: 8000
   };
@@ -1518,7 +1518,9 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
         'UserFilters',
         'TaskAssignments',
         'Disponibilites',
+        'IndisponibilitesPrevisionnelles',
         'MemberDailyCapacities',
+        'MemberPlanningState',
         'TaskFlowSettings',
         'CRAExportSettings',
         'TaskFlow_Meta',
@@ -1532,7 +1534,9 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
     // mutation les vise afin de ne pas ralentir chaque écriture ordinaire.
     var OPTIONAL_PERMISSION_DATA_TABLES = [
         'Disponibilites',
+        'IndisponibilitesPrevisionnelles',
         'MemberDailyCapacities',
+        'MemberPlanningState',
         'TaskFlow_Meta',
         'TaskFlowIdentityProbe',
         'Competences'
@@ -1653,7 +1657,9 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
                 TaskAssignments: (data.TaskAssignments || data.taskAssignments || []).slice(),
                 UserFilters: (data.UserFilters || data.userFilters || []).slice(),
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
+                IndisponibilitesPrevisionnelles: (data.IndisponibilitesPrevisionnelles || data.indisponibilitesPrevisionnelles || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
+                MemberPlanningState: (data.MemberPlanningState || data.memberPlanningState || []).slice(),
                 TaskFlowSettings: (data.TaskFlowSettings || data.taskFlowSettings || []).slice(),
                 CRAExportSettings: (data.CRAExportSettings || data.craExportSettings || []).slice(),
                 TaskFlow_Meta: (data.TaskFlow_Meta || data.taskFlowMeta || []).slice(),
@@ -1697,7 +1703,9 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
                 TaskAssignments: indexById(snapshot.tables.TaskAssignments),
                 UserFilters: indexById(snapshot.tables.UserFilters),
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
+                IndisponibilitesPrevisionnelles: indexById(snapshot.tables.IndisponibilitesPrevisionnelles),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
+                MemberPlanningState: indexById(snapshot.tables.MemberPlanningState),
                 TaskFlowSettings: indexById(snapshot.tables.TaskFlowSettings),
                 TaskFlow_Meta: indexById(snapshot.tables.TaskFlow_Meta),
                 TaskFlowIdentityProbe: indexById(snapshot.tables.TaskFlowIdentityProbe),
@@ -2347,6 +2355,32 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
         return allow('MEMBER_SCOPE_AVAILABILITY');
     }
 
+    function canMutatePlannedUnavailability(snapshot) {
+        return actorIsAdmin(snapshot)
+            ? allow('ADMIN')
+            : deny('PLANNED_UNAVAILABILITY_ADMIN_REQUIRED', 'Les indisponibilités prévisionnelles sont gérées par les administrateurs.');
+    }
+
+    function canMutatePlanningState(snapshot, kind, current, proposed) {
+        var next = Object.assign({}, current || {}, proposed || {});
+        var memberId = normalizeId(next.membre || (current && current.membre));
+        if (!canManageMember(snapshot, memberId)) {
+            return deny('PLANNING_STATE_MEMBER_SCOPE_FORBIDDEN', 'Vous ne pouvez synchroniser que votre plan ou celui de vos collaborateurs directs.');
+        }
+        var allowedFields = [
+            'membre', 'inputFingerprint', 'plannedAt', 'plannedFrom', 'plannedTo',
+            'status', 'lockToken', 'lockExpiresAt', 'lastError', 'revision'
+        ];
+        if (!hasOnlyFields(proposed || {}, allowedFields)) {
+            return deny('PLANNING_STATE_FIELDS_FORBIDDEN', 'Les champs de l’état de planification ne correspondent pas au contrat attendu.');
+        }
+        if (kind === 'update' && Object.prototype.hasOwnProperty.call(proposed || {}, 'membre') &&
+            normalizeId(proposed.membre) !== normalizeId(current && current.membre)) {
+            return deny('PLANNING_STATE_MEMBER_CHANGE_FORBIDDEN', 'Le membre d’un état de planification ne peut pas être modifié.');
+        }
+        return allow('MEMBER_SCOPE_PLANNING_STATE');
+    }
+
     function canManageCapacityMember(snapshot, memberId) {
         memberId = normalizeId(memberId);
         if (canManageMember(snapshot, memberId)) return true;
@@ -2426,8 +2460,16 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
             return canMutateAvailability(snapshot, kind, current, proposed);
         }
 
+        if (table === 'IndisponibilitesPrevisionnelles') {
+            return canMutatePlannedUnavailability(snapshot);
+        }
+
         if (table === 'MemberDailyCapacities') {
             return canMutateDailyCapacity(snapshot, kind, current, proposed);
+        }
+
+        if (table === 'MemberPlanningState') {
+            return canMutatePlanningState(snapshot, kind, current, proposed);
         }
 
         if (table === 'TaskFlowIdentityProbe') {
@@ -3914,17 +3956,18 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // Version courante du schéma
-    var SCHEMA_VERSION = 13;
+    var SCHEMA_VERSION = 14;
 
-    // Projection quotidienne v11. Ces formules ne consultent que les faits
-    // d'indisponibilité actifs du membre pour la date de la ligne : aucune
-    // itération sur la table complète n'est autorisée dans cette projection.
+    // Projection quotidienne v14. Les indisponibilités réelles restent la
+    // source prioritaire. Les indisponibilités prévisionnelles ne sont prises
+    // en compte qu'en repli, pour conserver la valeur réellement connue quand
+    // les deux sources se recouvrent.
     var MEMBER_DAILY_CAPACITY_FORMULAS = {
         capaciteTheorique: 'settings = TaskFlowSettings.lookupOne()\ndefaultWeekly = (settings.heuresParJour * 5) if settings and settings.heuresParJour is not None else 35\nweekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else defaultWeekly\nweekly / 5 if $date and $date.weekday() < 5 else 0',
-        disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nmin(ratios) if ratios else 1',
+        disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionActive = bool($date) and any(p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin for p in previsions)\nmin(ratios) if ratios else (1 if facts else (0 if previsionActive else 1))',
         capaciteDisponible: 'round(($capaciteTheorique or 0) * ($disponibiliteRatio if $disponibiliteRatio is not None else 1), 2)',
         absenceHeures: 'round(max(0, ($capaciteTheorique or 0) - ($capaciteDisponible or 0)), 2)',
-        motifIndisponibilite: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\n", ".join(sorted(set(fact.type for fact in facts if fact.type)))'
+        motifIndisponibilite: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionTypes = ["Prévision : " + (p.type or "Indisponibilité") for p in previsions if $date and p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin]\n", ".join(sorted(set(fact.type for fact in facts if fact.type))) if facts else ", ".join(sorted(set(previsionTypes)))'
     };
 
     // Ordre de création des tables (important pour les dépendances)
@@ -3940,8 +3983,10 @@ if (typeof globalThis !== 'undefined') {
         'Actions',
         'KanbanSteps',
         'Disponibilites',
+        'IndisponibilitesPrevisionnelles',
         'MemberCapacityCoverage',
         'MemberDailyCapacities',
+        'MemberPlanningState',
         'Feuilles',
         'TimeEntries',
         'TaskFlowIdentityProbe',
@@ -4164,6 +4209,19 @@ if (typeof globalThis !== 'undefined') {
         },
 
         // =========================================================================
+        // IndisponibilitesPrevisionnelles — Absences futures saisies manuellement
+        // =========================================================================
+        IndisponibilitesPrevisionnelles: {
+            label: 'Indisponibilités prévisionnelles',
+            columns: [
+                { id: 'membre',       opts: refColumn('Team') },
+                { id: 'dateDebut',    opts: dataColumn('Date') },
+                { id: 'dateFin',      opts: dataColumn('Date') },
+                { id: 'type',         opts: dataColumn('Choice') }
+            ]
+        },
+
+        // =========================================================================
         // MemberCapacityCoverage — Index des périodes de calendrier matérialisées
         // =========================================================================
         MemberCapacityCoverage: {
@@ -4194,6 +4252,25 @@ if (typeof globalThis !== 'undefined') {
                 { id: 'revision',           opts: dataColumn('Int') },
                 { id: 'sourceUpdatedAt',    opts: dataColumn('DateTime') },
                 { id: 'commentaire',        opts: dataColumn('Text') }
+            ]
+        },
+
+        // =========================================================================
+        // MemberPlanningState — Etat de cohérence du dernier plan par membre
+        // =========================================================================
+        MemberPlanningState: {
+            label: 'État des planifications',
+            columns: [
+                { id: 'membre',           opts: refColumn('Team') },
+                { id: 'inputFingerprint', opts: dataColumn('Text') },
+                { id: 'plannedAt',        opts: dataColumn('DateTime') },
+                { id: 'plannedFrom',      opts: dataColumn('Date') },
+                { id: 'plannedTo',        opts: dataColumn('Date') },
+                { id: 'status',           opts: dataColumn('Choice') },
+                { id: 'lockToken',        opts: dataColumn('Text') },
+                { id: 'lockExpiresAt',    opts: dataColumn('DateTime') },
+                { id: 'lastError',        opts: dataColumn('Text') },
+                { id: 'revision',         opts: dataColumn('Int') }
             ]
         },
 
@@ -4377,9 +4454,15 @@ if (typeof globalThis !== 'undefined') {
         
         // Disponibilites refs
         { table: 'Disponibilites', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' },
+
+        // IndisponibilitesPrevisionnelles refs
+        { table: 'IndisponibilitesPrevisionnelles', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' },
         
         // MemberDailyCapacities refs
         { table: 'MemberDailyCapacities', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' },
+
+        // MemberPlanningState refs
+        { table: 'MemberPlanningState', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' },
 
         // MemberCapacityCoverage refs
         { table: 'MemberCapacityCoverage', column: 'membre', targetTable: 'Team', visibleColumn: 'nom' }
@@ -4439,6 +4522,8 @@ if (typeof globalThis !== 'undefined') {
         'Feuilles.statut': ['brouillon', 'soumis', 'valide', 'rejete', 'correction_manager'],
         'Disponibilites.type': ['conge', 'maladie', 'ferie', 'formation', 'temps_partiel', 'autre'],
         'Disponibilites.origine': ['manuel', 'logiciel_metier'],
+        'IndisponibilitesPrevisionnelles.type': ['conge_previsionnel', 'fermeture_collective', 'autre'],
+        'MemberPlanningState.status': ['idle', 'running', 'error'],
         'Competences.categorie': ['technique', 'fonctionnel', 'transverse']
     };
 
@@ -5348,6 +5433,7 @@ if (typeof globalThis !== 'undefined') {
  * Version 11: Projection formulée des capacités quotidiennes
  * Version 12: Configuration documentaire des exports CRA
  * Version 13: Configuration centralisée des unités et de la journée de travail
+ * Version 14: Indisponibilités prévisionnelles et état de cohérence du plan
  * ============================================================================ */
 
 (function (global) {
@@ -6573,6 +6659,117 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // ========================================================================
+    // MIGRATION V13 → V14 — Indisponibilités prévisionnelles et état du plan
+    // ========================================================================
+
+    async function migrateToV14(grist, metadata) {
+        log('Migration v13 → v14: planned-unavailability-and-planning-state-v14');
+
+        var docApi = getDocApi(grist);
+        var existingTables = metadata.tablesByName || {};
+        var existingColumns = metadata.columnsByKey || {};
+        var actions = [];
+        var actionsExecuted = 0;
+        var tableDefinitions = {
+            IndisponibilitesPrevisionnelles: [
+                { id: 'membre', type: 'Ref:Team' },
+                { id: 'dateDebut', type: 'Date' },
+                { id: 'dateFin', type: 'Date' },
+                { id: 'type', type: 'Choice' }
+            ],
+            MemberPlanningState: [
+                { id: 'membre', type: 'Ref:Team' },
+                { id: 'inputFingerprint', type: 'Text' },
+                { id: 'plannedAt', type: 'DateTime' },
+                { id: 'plannedFrom', type: 'Date' },
+                { id: 'plannedTo', type: 'Date' },
+                { id: 'status', type: 'Choice' },
+                { id: 'lockToken', type: 'Text' },
+                { id: 'lockExpiresAt', type: 'DateTime' },
+                { id: 'lastError', type: 'Text' },
+                { id: 'revision', type: 'Int' }
+            ]
+        };
+
+        Object.keys(tableDefinitions).forEach(function(tableName) {
+            var columns = tableDefinitions[tableName];
+            if (!existingTables[tableName]) {
+                actions.push(['AddTable', tableName, columns.map(function(column) {
+                    return { id: column.id, type: column.type, isFormula: false };
+                })]);
+                return;
+            }
+            columns.forEach(function(column) {
+                if (!existingColumns[tableName + '.' + column.id]) {
+                    actions.push(['AddColumn', tableName, column.id, {
+                        type: column.type,
+                        isFormula: false
+                    }]);
+                }
+            });
+        });
+
+        // Les formules de capacité référencent la nouvelle table : la créer ou
+        // la réparer d'abord, puis seulement modifier les formules. Cette
+        // séquence garde une migration interrompue réexécutable sans formule
+        // pointant vers une table absente.
+        if (actions.length > 0) {
+            await docApi.applyUserActions(actions);
+            actionsExecuted += actions.length;
+            metadata = await loadMigrationMetadata(grist);
+            existingTables = metadata.tablesByName || {};
+            existingColumns = metadata.columnsByKey || {};
+        }
+
+        if (!existingTables.MemberDailyCapacities) {
+            throw new Error('PLANNED_UNAVAILABILITY_CAPACITY_TABLE_MISSING: MemberDailyCapacities est requise');
+        }
+        if (!SCHEMA || !SCHEMA.formulas || !SCHEMA.formulas.MemberDailyCapacities) {
+            throw new Error('PLANNED_UNAVAILABILITY_SCHEMA_MISSING: Les formules de capacité sont absentes du schéma');
+        }
+
+        var formulaActions = [];
+        ['disponibiliteRatio', 'motifIndisponibilite'].forEach(function(columnId) {
+            var key = 'MemberDailyCapacities.' + columnId;
+            var current = existingColumns[key];
+            var expectedFormula = SCHEMA.formulas.MemberDailyCapacities[columnId];
+            var expectedType = columnId === 'motifIndisponibilite' ? 'Text' : 'Numeric';
+
+            if (!current) {
+                formulaActions.push(['AddColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+                return;
+            }
+            if (current.type && current.type !== 'Any' && current.type !== expectedType) {
+                throw new Error('PLANNED_UNAVAILABILITY_TYPE_MISMATCH: ' + key + ' doit être de type ' + expectedType);
+            }
+            if (!current.isFormula || current.formula !== expectedFormula) {
+                formulaActions.push(['ModifyColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+            }
+        });
+
+        if (formulaActions.length > 0) {
+            await docApi.applyUserActions(formulaActions);
+            actionsExecuted += formulaActions.length;
+            metadata = await loadMigrationMetadata(grist);
+        }
+
+        return {
+            success: true,
+            message: 'Migration v14 appliquée',
+            actionsExecuted: actionsExecuted,
+            metadata: metadata
+        };
+    }
+
+    // ========================================================================
     // LISTE DES MIGRATIONS
     // ========================================================================
     
@@ -6648,6 +6845,12 @@ if (typeof globalThis !== 'undefined') {
             name: 'document-time-settings-v13',
             description: 'Centralisation de la journée de travail et de l’unité d’affichage',
             run: migrateToV13
+        },
+        {
+            version: 14,
+            name: 'planned-unavailability-and-planning-state-v14',
+            description: 'Ajout des indisponibilités prévisionnelles et de l’état de cohérence du plan',
+            run: migrateToV14
         }
     ];
 
@@ -10470,7 +10673,7 @@ function toast(msg, type) {
   t.classList.add('show');
   clearTimeout(toast._t);
   const resolvedType = type || (/erreur|échec|impossible|bloqu|introuvable/i.test(String(msg)) ? 'error' : 'info');
-  toast._t = setTimeout(() => t.classList.remove('show'), resolvedType === 'success' ? 4000 : 8000);
+  toast._t = setTimeout(() => t.classList.remove('show'), resolvedType === 'error' ? 45000 : resolvedType === 'success' ? 4000 : 8000);
 }
 
 // ---- Controles ------------------------------------------------------------

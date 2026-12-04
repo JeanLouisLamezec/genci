@@ -47,7 +47,9 @@ function fixture(actorMemberId = 1, overrides = {}) {
       { id: 1, tache: 100, membre: 4, heuresAllouees: 7, actif: true }
     ],
     Disponibilites: overrides.disponibilites || [],
+    IndisponibilitesPrevisionnelles: overrides.indisponibilitesPrevisionnelles || [],
     MemberDailyCapacities: overrides.memberDailyCapacities || [],
+    MemberPlanningState: overrides.memberPlanningState || [],
     TaskFlowSettings: overrides.taskFlowSettings || [{ id: 1, heuresParJour: 7, uniteAffichageDefaut: 'heures' }],
     TaskFlow_Meta: overrides.taskFlowMeta || [{ id: 1, schemaVersion: 8 }],
     Competences: overrides.competences || [{ id: 1, nom: 'JavaScript' }]
@@ -554,6 +556,28 @@ describe('TaskFlow permissions - tables de planification et techniques', () => {
     expect(authorize(fixture(5), ['AddRecord', 'Disponibilites', null, { membre: 4, dispo: 0 }])).toMatchObject({
       allowed: false,
       code: 'AVAILABILITY_TARGET_FORBIDDEN'
+    });
+  });
+
+  test('les indisponibilités prévisionnelles sont réservées aux administrateurs', () => {
+    const fields = { membre: 4, dateDebut: 1, dateFin: 2, type: 'conge_previsionnel', actif: true };
+    expect(authorize(fixture(1), ['AddRecord', 'IndisponibilitesPrevisionnelles', null, fields]).allowed).toBe(true);
+    expect(authorize(fixture(3), ['AddRecord', 'IndisponibilitesPrevisionnelles', null, fields])).toMatchObject({
+      allowed: false,
+      code: 'PLANNED_UNAVAILABILITY_ADMIN_REQUIRED'
+    });
+  });
+
+  test('l’état de planification est limité au membre ou à son responsable direct', () => {
+    const fields = {
+      membre: 4, inputFingerprint: 'v1', plannedAt: 1, plannedFrom: 1, plannedTo: 2,
+      status: 'idle', lockToken: null, lockExpiresAt: null, lastError: null, revision: 1
+    };
+    expect(authorize(fixture(4), ['AddRecord', 'MemberPlanningState', null, fields]).allowed).toBe(true);
+    expect(authorize(fixture(3), ['AddRecord', 'MemberPlanningState', null, fields]).allowed).toBe(true);
+    expect(authorize(fixture(5), ['AddRecord', 'MemberPlanningState', null, fields])).toMatchObject({
+      allowed: false,
+      code: 'PLANNING_STATE_MEMBER_SCOPE_FORBIDDEN'
     });
   });
 

@@ -7,14 +7,14 @@
  * 3. Ne pas signaler les colonnes légitimes finissant par un chiffre
  */
 
-describe('TaskFlow Schema v12', () => {
+describe('TaskFlow Schema v14', () => {
     
     // Charger le schéma
     require('./taskflow-schema.js');
     const SCHEMA = global.TASKFLOW_SCHEMA;
     
-    test('TASKFLOW_SCHEMA.version === 12 et les tables techniques sont déclarées', () => {
-        expect(SCHEMA.version).toBe(12);
+    test('TASKFLOW_SCHEMA.version === 14 et les tables techniques sont déclarées', () => {
+        expect(SCHEMA.version).toBe(14);
         const teamColumns = SCHEMA.tables.Team.columns;
         const adminColumn = teamColumns.find(column => column.id === 'estAdmin');
         expect(adminColumn).toBeDefined();
@@ -46,6 +46,15 @@ describe('TaskFlow Schema v12', () => {
             'date', 'origine', 'integration', 'externalKey', 'externalRefs', 'actif', 'sourceUpdatedAt'
         ]));
         expect(SCHEMA.tables.MemberDailyCapacities.columns.map(column => column.id)).toContain('motifIndisponibilite');
+        expect(SCHEMA.tableOrder).toContain('IndisponibilitesPrevisionnelles');
+        expect(SCHEMA.tables.IndisponibilitesPrevisionnelles.columns.map(column => column.id)).toEqual([
+            'membre', 'dateDebut', 'dateFin', 'type'
+        ]);
+        expect(SCHEMA.tableOrder).toContain('MemberPlanningState');
+        expect(SCHEMA.tables.MemberPlanningState.columns.map(column => column.id)).toEqual([
+            'membre', 'inputFingerprint', 'plannedAt', 'plannedFrom', 'plannedTo',
+            'status', 'lockToken', 'lockExpiresAt', 'lastError', 'revision'
+        ]);
     });
     
     test('Feuilles a les nouvelles colonnes v4', () => {
@@ -127,6 +136,8 @@ describe('TaskFlow Schema v12', () => {
             .toContain('Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)');
         expect(SCHEMA.formulas.MemberDailyCapacities.disponibiliteRatio)
             .not.toContain('Disponibilites.all');
+        expect(SCHEMA.formulas.MemberDailyCapacities.disponibiliteRatio)
+            .toContain('IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)');
         
         expect(SCHEMA.formulas.TimeEntries).toBeDefined();
         expect(SCHEMA.formulas.TimeEntries.statutFeuille).toBeDefined();
@@ -156,6 +167,10 @@ describe('TaskFlow Schema v12', () => {
         expect(SCHEMA.defaultChoices['Feuilles.statut']).toBeDefined();
         expect(SCHEMA.defaultChoices['Disponibilites.type']).toBeDefined();
         expect(SCHEMA.defaultChoices['Disponibilites.origine']).toEqual(['manuel', 'logiciel_metier']);
+        expect(SCHEMA.defaultChoices['IndisponibilitesPrevisionnelles.type'])
+            .toEqual(['conge_previsionnel', 'fermeture_collective', 'autre']);
+        expect(SCHEMA.defaultChoices['MemberPlanningState.status'])
+            .toEqual(['idle', 'running', 'error']);
         expect(SCHEMA.defaultChoices['Competences.categorie']).toBeDefined();
         
         // Vérifier que correction_manager est dans Feuilles.statut

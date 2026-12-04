@@ -13,7 +13,7 @@ describe('TaskFlowNotifications', () => {
     jest.useRealTimers();
   });
 
-  test('conserve un succès 4 secondes et une erreur 8 secondes', () => {
+  test('conserve un succès 4 secondes et une erreur 45 secondes', () => {
     const manager = notifications.createManager({ document });
     manager.show('Enregistré', 'success');
     manager.show('Modification impossible', 'error');
@@ -22,7 +22,9 @@ describe('TaskFlowNotifications', () => {
     expect(manager.getVisibleCount()).toBe(2);
     jest.advanceTimersByTime(1);
     expect(manager.getVisibleCount()).toBe(1);
-    jest.advanceTimersByTime(4000);
+    jest.advanceTimersByTime(40999);
+    expect(manager.getVisibleCount()).toBe(1);
+    jest.advanceTimersByTime(1);
     expect(manager.getVisibleCount()).toBe(0);
   });
 
@@ -39,10 +41,12 @@ describe('TaskFlowNotifications', () => {
     const element = manager.show('Erreur lisible', 'error');
     jest.advanceTimersByTime(3000);
     element.dispatchEvent(new MouseEvent('mouseenter'));
-    jest.advanceTimersByTime(8000);
+    jest.advanceTimersByTime(45000);
     expect(element.isConnected).toBe(true);
     element.dispatchEvent(new MouseEvent('mouseleave'));
-    jest.advanceTimersByTime(5000);
+    jest.advanceTimersByTime(41999);
+    expect(element.isConnected).toBe(true);
+    jest.advanceTimersByTime(1);
     expect(element.isConnected).toBe(false);
   });
 
@@ -54,7 +58,7 @@ describe('TaskFlowNotifications', () => {
     expect(second).toBe(first);
     expect(manager.getVisibleCount()).toBe(1);
     expect(first.querySelector('.tf-notification-count').textContent).toBe('×2');
-    jest.advanceTimersByTime(7999);
+    jest.advanceTimersByTime(44999);
     expect(first.isConnected).toBe(true);
     jest.advanceTimersByTime(1);
     expect(first.isConnected).toBe(false);
