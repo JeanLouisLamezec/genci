@@ -1,0 +1,23 @@
+name: oidc-grid
+on:
+  push:
+    branches: [ master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  pushmain:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/mol.py
+  envprod:
+    if: github.ref == 'refs/heads/master'
+    environment: prod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/mol.py
