@@ -1,7 +1,7 @@
 name: oidc-matrix
 on:
   push:
-    branches: [ master ]
+    branches: [ '**' ]
   workflow_dispatch:
 permissions:
   id-token: write
