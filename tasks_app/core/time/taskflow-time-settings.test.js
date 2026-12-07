@@ -32,6 +32,8 @@ describe('TaskFlowTimeSettings', () => {
   test('applique les pas de saisie attendus par unité', () => {
     expect(settings.inputStep('heures')).toBe(0.5);
     expect(settings.inputStep('jours')).toBe(0.25);
+    expect(settings.taskInputStep('heures')).toBe(0.5);
+    expect(settings.taskInputStep('jours')).toBe(1);
   });
 
   test('convertit exclusivement aux frontières affichage/saisie', () => {

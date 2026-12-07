@@ -60,6 +60,13 @@
         return normalizeDisplayUnit(displayUnit) === 'jours' ? 0.25 : 0.5;
     }
 
+    // La saisie des temps réels (CRA) accepte des quarts de journée, mais la
+    // charge d'une tâche est une estimation de planification : en jours, elle
+    // progresse donc par journées entières. Le stockage reste toujours en h.
+    function taskInputStep(displayUnit) {
+        return normalizeDisplayUnit(displayUnit) === 'jours' ? 1 : inputStep(displayUnit);
+    }
+
     // Les colonnes métier continuent de stocker des heures. Ces helpers sont
     // le seul endroit où la convention documentaire est appliquée aux widgets
     // afin d'éviter qu'un écran affiche par erreur des heures avec un libellé
@@ -116,6 +123,7 @@
         weeklyCapacityForMember: weeklyCapacityForMember,
         dayCapacityForMember: dayCapacityForMember,
         inputStep: inputStep,
+        taskInputStep: taskInputStep,
         displayUnitSymbol: displayUnitSymbol,
         hoursToDisplayValue: hoursToDisplayValue,
         displayValueToHours: displayValueToHours,

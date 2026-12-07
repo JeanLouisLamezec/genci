@@ -9284,7 +9284,9 @@ if (typeof globalThis !== 'undefined') {
         // Le format avec virgule reste réservé aux libellés visibles.
         const durationInputValue = (hours) => String(Math.round(displayDuration(hours) * 100) / 100);
         const durationWithUnit = (hours) => durationText(hours) + ' ' + timeUnit();
-        const durationStep = () => TaskFlowTimeSettings.inputStep(documentTimeSettings.displayUnit);
+        // Même convention que le Gantt : les charges des tâches se règlent par
+        // journées entières, sans affecter le pas plus fin du CRA.
+        const durationStep = () => TaskFlowTimeSettings.taskInputStep(documentTimeSettings.displayUnit);
         const durationToHours = (value) => TaskFlowTimeSettings.displayValueToHours(value, documentTimeSettings);
         let TASK_COLS = new Set(); // colonnes reelles de Tasks (sweet spot : charges/dateCloture n'existent que si le widget Plan a ete ouvert)
         let CRA_ACTIVE = false; // Feuille de temps active -> tempsPasse = rollup CRA, saisie manuelle figee (anti-doublon)
