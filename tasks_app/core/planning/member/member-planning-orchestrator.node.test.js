@@ -60,8 +60,9 @@ describe('Member Planning Orchestrator - Scénarios métier', function() {
       'Tasks': ['id', 'titre', 'dateDebut', 'dateEcheance'],
       'TimeEntries': ['id', 'affectation', 'tache', 'membre', 'date', 'heuresPrevues', 'heures', 'feuille', 'capaciteTheorique', 'capaciteDisponible', 'capaciteJour', 'revisionPlan'],
       'Feuilles': ['id', 'membre', 'semaine', 'statut'],
-      'Disponibilites': ['id', 'membre', 'type', 'dateDebut', 'dateFin', 'dispo'],
-      'MemberDailyCapacities': ['id', 'membre', 'date', 'capaciteTheorique', 'disponibiliteRatio', 'capaciteDisponible', 'absenceHeures', 'source', 'revision']
+      'Disponibilites': ['id', 'membre', 'type', 'dateDebut', 'dateFin', 'date', 'dispo', 'actif'],
+      'MemberDailyCapacities': ['id', 'membre', 'date', 'capaciteTheorique', 'disponibiliteRatio', 'capaciteDisponible', 'absenceHeures', 'source', 'revision'],
+      'TaskFlow_Meta': ['id', 'schemaVersion']
     };
     
     return {
@@ -127,6 +128,38 @@ describe('Member Planning Orchestrator - Scénarios métier', function() {
     expect(result.totals.totalPlannedHours).toBe(35);
     expect(result.totals.totalUnplannedHours).toBe(0);
     expect(result.canCommit).toBe(true);
+  });
+
+  it('planifie avec les indisponibilités journalières SIRH v10+', async function() {
+    var monday = new Date(Date.UTC(2027, 0, 4)).getTime() / 1000;
+    var friday = new Date(Date.UTC(2027, 0, 8)).getTime() / 1000;
+    var mockGrist = createMockGristWithData({
+      'Team': [{ id: 16, nom: 'Mehr', capaciteHebdo: 40 }],
+      'TaskAssignments': [{
+        id: 136, tache: 124, membre: 16, heuresAllouees: 40,
+        dateDebut: monday, dateFin: friday, actif: true, modeRepartition: 'uniforme'
+      }],
+      'Tasks': [{ id: 124, titre: 'Prospection utilisateurs' }],
+      'TimeEntries': [],
+      'Feuilles': [],
+      // Un fait SIRH quotidien, hors période de l'affectation. Avant la
+      // correction, l'absence de dateDebut/dateFin invalidait tout le calcul.
+      'Disponibilites': [{
+        id: 1, membre: 16, type: 'conge', date: new Date(Date.UTC(2027, 2, 8)).getTime() / 1000,
+        dispo: 0, actif: true
+      }],
+      'MemberDailyCapacities': [],
+      'TaskFlow_Meta': [{ id: 1, schemaVersion: 14 }]
+    });
+
+    var result = await createMemberPlanningOrchestrator(mockGrist)
+      .previewMember(16, { todayIso: '2026-12-07' });
+
+    expect(result.success).toBe(true);
+    expect(result.canCommit).toBe(true);
+    expect(result.totals.totalAllocatedHours).toBe(40);
+    expect(result.totals.totalPlannedHours).toBe(40);
+    expect(result.totals.totalUnplannedHours).toBe(0);
   });
   
   it('Scénario 2: Capacité partagée 20h + 15h = 35h', async function() {

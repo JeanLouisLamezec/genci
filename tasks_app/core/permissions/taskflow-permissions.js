@@ -37,6 +37,7 @@
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
         'MemberDailyCapacities',
+        'MemberCapacityCoverage',
         'MemberPlanningState',
         'TaskFlowSettings',
         'CRAExportSettings',
@@ -53,6 +54,7 @@
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
         'MemberDailyCapacities',
+        'MemberCapacityCoverage',
         'MemberPlanningState',
         'TaskFlow_Meta',
         'TaskFlowIdentityProbe',
@@ -176,6 +178,7 @@
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
                 IndisponibilitesPrevisionnelles: (data.IndisponibilitesPrevisionnelles || data.indisponibilitesPrevisionnelles || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
+                MemberCapacityCoverage: (data.MemberCapacityCoverage || data.memberCapacityCoverage || []).slice(),
                 MemberPlanningState: (data.MemberPlanningState || data.memberPlanningState || []).slice(),
                 TaskFlowSettings: (data.TaskFlowSettings || data.taskFlowSettings || []).slice(),
                 CRAExportSettings: (data.CRAExportSettings || data.craExportSettings || []).slice(),
@@ -222,6 +225,7 @@
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
                 IndisponibilitesPrevisionnelles: indexById(snapshot.tables.IndisponibilitesPrevisionnelles),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
+                MemberCapacityCoverage: indexById(snapshot.tables.MemberCapacityCoverage),
                 MemberPlanningState: indexById(snapshot.tables.MemberPlanningState),
                 TaskFlowSettings: indexById(snapshot.tables.TaskFlowSettings),
                 TaskFlow_Meta: indexById(snapshot.tables.TaskFlow_Meta),
@@ -982,6 +986,13 @@
         }
 
         if (table === 'MemberDailyCapacities') {
+            return canMutateDailyCapacity(snapshot, kind, current, proposed);
+        }
+
+        // Index technique de couverture utilisé uniquement pour matérialiser
+        // les jours nécessaires aux capacités formulées. Il suit exactement
+        // le même périmètre membre/projet que la capacité quotidienne.
+        if (table === 'MemberCapacityCoverage') {
             return canMutateDailyCapacity(snapshot, kind, current, proposed);
         }
 

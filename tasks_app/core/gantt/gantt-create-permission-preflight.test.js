@@ -16,7 +16,7 @@ describe('Gantt create-task permission preflight', () => {
     test('cache-busts the three performance-sensitive browser modules', () => {
         expect(source).toContain('task-assignment-service.js?v=20261002-perf2');
         expect(source).toContain('gantt-task-assignment-integration.js?v=20261002-perf3');
-        expect(source).toContain('taskflow-planning-browser.js?v=20261002-perf2');
+        expect(source).toContain('taskflow-planning-browser.js?v=20261207-daily-availability-v15');
         expect(source).not.toContain('gantt-task-assignment-integration.js?v=20260827');
     });
 

@@ -911,13 +911,22 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       var disponibilites = [];
       if (disponibilitesTable.id) {
         for (var n = 0; n < disponibilitesTable.id.length; n++) {
-          if (tableValue(disponibilitesTable, 'membre', n, null) === memberId) {
+          var availabilityIsActive = tableValue(disponibilitesTable, 'actif', n, true);
+          if (tableValue(disponibilitesTable, 'membre', n, null) === memberId &&
+              availabilityIsActive !== false && availabilityIsActive !== 0 &&
+              availabilityIsActive !== '0' && availabilityIsActive !== 'false') {
+            // Depuis v10, les intégrations SIRH écrivent un fait par jour dans
+            // `date`. Les plages dateDebut/dateFin restent uniquement pour la
+            // compatibilité avec les documents antérieurs. Le moteur de
+            // capacité attend une plage : un fait journalier est donc une
+            // plage d'un seul jour.
+            var dailyDate = tableValue(disponibilitesTable, 'date', n, null);
             disponibilites.push({
               id: disponibilitesTable.id[n],
               membre: tableValue(disponibilitesTable, 'membre', n, null),
               type: tableValue(disponibilitesTable, 'type', n, null),
-              dateDebut: tableValue(disponibilitesTable, 'dateDebut', n, null),
-              dateFin: tableValue(disponibilitesTable, 'dateFin', n, null),
+              dateDebut: dailyDate !== null && dailyDate !== '' ? dailyDate : tableValue(disponibilitesTable, 'dateDebut', n, null),
+              dateFin: dailyDate !== null && dailyDate !== '' ? dailyDate : tableValue(disponibilitesTable, 'dateFin', n, null),
               dispo: tableValue(disponibilitesTable, 'dispo', n, null)
             });
           }

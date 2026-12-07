@@ -11,7 +11,7 @@
 <script src="core/cra/ui/cra-filter-adapter.js?v=20261006-no-milestones"></script>
 <script src="core/cra/controller/cra-time-entry-controller.js?v=20261130-daily-time-limit-v3"></script>
 <script src="core/cra/loader/cra-data-loader.js?v=20261127-time-settings-v13"></script>
-<script src="core/generated/taskflow-planning-browser.js?v=20261127-time-settings-v13"></script>
+<script src="core/generated/taskflow-planning-browser.js?v=20261207-daily-availability-v15"></script>
 
 <script src="core/vendor/temporal-polyfill.js?v=20261015-temporal-v1"></script>
 <script>window.Temporal = window.Temporal || (window.temporal && window.temporal.Temporal);</script>
@@ -1520,6 +1520,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
         'MemberDailyCapacities',
+        'MemberCapacityCoverage',
         'MemberPlanningState',
         'TaskFlowSettings',
         'CRAExportSettings',
@@ -1536,6 +1537,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
         'MemberDailyCapacities',
+        'MemberCapacityCoverage',
         'MemberPlanningState',
         'TaskFlow_Meta',
         'TaskFlowIdentityProbe',
@@ -1659,6 +1661,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
                 IndisponibilitesPrevisionnelles: (data.IndisponibilitesPrevisionnelles || data.indisponibilitesPrevisionnelles || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
+                MemberCapacityCoverage: (data.MemberCapacityCoverage || data.memberCapacityCoverage || []).slice(),
                 MemberPlanningState: (data.MemberPlanningState || data.memberPlanningState || []).slice(),
                 TaskFlowSettings: (data.TaskFlowSettings || data.taskFlowSettings || []).slice(),
                 CRAExportSettings: (data.CRAExportSettings || data.craExportSettings || []).slice(),
@@ -1705,6 +1708,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
                 IndisponibilitesPrevisionnelles: indexById(snapshot.tables.IndisponibilitesPrevisionnelles),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
+                MemberCapacityCoverage: indexById(snapshot.tables.MemberCapacityCoverage),
                 MemberPlanningState: indexById(snapshot.tables.MemberPlanningState),
                 TaskFlowSettings: indexById(snapshot.tables.TaskFlowSettings),
                 TaskFlow_Meta: indexById(snapshot.tables.TaskFlow_Meta),
@@ -2465,6 +2469,13 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
         }
 
         if (table === 'MemberDailyCapacities') {
+            return canMutateDailyCapacity(snapshot, kind, current, proposed);
+        }
+
+        // Index technique de couverture utilisé uniquement pour matérialiser
+        // les jours nécessaires aux capacités formulées. Il suit exactement
+        // le même périmètre membre/projet que la capacité quotidienne.
+        if (table === 'MemberCapacityCoverage') {
             return canMutateDailyCapacity(snapshot, kind, current, proposed);
         }
 

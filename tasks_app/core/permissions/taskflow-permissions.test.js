@@ -49,6 +49,7 @@ function fixture(actorMemberId = 1, overrides = {}) {
     Disponibilites: overrides.disponibilites || [],
     IndisponibilitesPrevisionnelles: overrides.indisponibilitesPrevisionnelles || [],
     MemberDailyCapacities: overrides.memberDailyCapacities || [],
+    MemberCapacityCoverage: overrides.memberCapacityCoverage || [],
     MemberPlanningState: overrides.memberPlanningState || [],
     TaskFlowSettings: overrides.taskFlowSettings || [{ id: 1, heuresParJour: 7, uniteAffichageDefaut: 'heures' }],
     TaskFlow_Meta: overrides.taskFlowMeta || [{ id: 1, schemaVersion: 8 }],
@@ -587,6 +588,19 @@ describe('TaskFlow permissions - tables de planification et techniques', () => {
     });
     expect(authorize(snapshot, ['AddRecord', 'MemberDailyCapacities', null, { membre: 6, date: 1 }]).allowed).toBe(true);
     expect(authorize(fixture(5), ['AddRecord', 'MemberDailyCapacities', null, { membre: 4, date: 1 }])).toMatchObject({
+      allowed: false,
+      code: 'CAPACITY_TARGET_FORBIDDEN'
+    });
+  });
+
+  test('le responsable projet peut matérialiser la couverture technique du membre affecté', () => {
+    const snapshot = fixture(3, {
+      taskAssignments: [{ id: 2, tache: 100, membre: 6, heuresAllouees: 7, actif: true }]
+    });
+    const fields = { membre: 6, dateDebut: 1780272000, dateFin: 1780358400 };
+
+    expect(authorize(snapshot, ['AddRecord', 'MemberCapacityCoverage', null, fields]).allowed).toBe(true);
+    expect(authorize(fixture(5), ['AddRecord', 'MemberCapacityCoverage', null, { membre: 4, dateDebut: 1, dateFin: 2 }])).toMatchObject({
       allowed: false,
       code: 'CAPACITY_TARGET_FORBIDDEN'
     });
