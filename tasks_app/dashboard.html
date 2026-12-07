@@ -378,7 +378,7 @@ const CATALOG = {
     bars:     { label: 'Barres',     icon: '▦', defaultSpan: 2 },
     list:     { label: 'Liste',      icon: '☰', defaultSpan: 4 },
     workload: { label: 'Équipe',     icon: '◑', defaultSpan: 2 },
-    charge:   { label: 'Charge (h)',  icon: '◔', defaultSpan: 2 },
+    charge:   { label: 'Charge',  icon: '◔', defaultSpan: 2 },
     plancharge: { label: 'Plan de charge', icon: '▦', defaultSpan: 4 },
     upcoming: { label: 'Échéances',  icon: '◷', defaultSpan: 2 },
     projects: { label: 'Projets',    icon: '◧', defaultSpan: 2 },
@@ -8942,6 +8942,11 @@ if (typeof globalThis !== 'undefined') {
 // </taskflow-core>
 
 let tasks = [], projects = [], team = [];
+let documentTimeSettings = TaskFlowTimeSettings.normalizeSettings();
+const timeUnit = () => TaskFlowTimeSettings.displayUnitSymbol(documentTimeSettings);
+const displayDuration = (hours) => TaskFlowTimeSettings.hoursToDisplayValue(hours, documentTimeSettings);
+const durationText = (hours) => String(Math.round(displayDuration(hours) * 100) / 100).replace('.', ',');
+const durationWithUnit = (hours) => durationText(hours) + ' ' + timeUnit();
 let statusCfg = TF.buildStatusConfig(TF.DEFAULT_STATUSES, 'default'); // #1 : statuts dynamiques, alimente par TF.loadStatusConfig
 let gristReady = false;
 let isEditMode = false;
@@ -9373,7 +9378,7 @@ function renderEditPanel() {
     // ── Catalogue ──
     const CATALOG_LABELS = {
         kpi:'KPI', donut:'Donut', bars:'Barres', list:'Liste',
-        workload:'Équipe', charge:'Charge (h)', plancharge:'Plan de charge', upcoming:'Échéances', projects:'Projets', velocity:'Vélocité'
+        workload:'Équipe', charge:'Charge', plancharge:'Plan de charge', upcoming:'Échéances', projects:'Projets', velocity:'Vélocité'
     };
     const catalogItems = Object.keys(CATALOG).map(type => `
         <div class="catalog-item" data-dashboard-edit-action="add-component" data-component-type="${escapeHtml(type)}">
@@ -9573,6 +9578,7 @@ function renderWorkload(comp, ft) {
         const pct=Math.round(d.active/maxActive*100);
         const lvl=d.active>5?'high':d.active>3?'medium':'';
         const ini=(m.nom||'?').split(' ').map(n=>n[0]).join('').toUpperCase().slice(0,2);
+        const displayedLoad = displayDuration(h);
         return `<div class="workload-item">
             <div class="workload-avatar" style="background:${safeColor(m.couleur, '#4f46e5')}">${escapeHtml(ini)}</div>
             <div class="workload-info"><div class="workload-name">${escapeHtml(m.nom)}</div><div class="workload-tasks">${d.active} active${d.active>1?'s':''} / ${d.total} total</div></div>
@@ -9596,10 +9602,10 @@ function renderCharge(comp, ft) {
         const ini=(m.nom||'?').split(' ').map(n=>n[0]).join('').toUpperCase().slice(0,2);
         return `<div class="workload-item">
             <div class="workload-avatar" style="background:${safeColor(m.couleur, '#4f46e5')}">${escapeHtml(ini)}</div>
-            <div class="workload-info"><div class="workload-name">${escapeHtml(m.nom)}</div><div class="workload-tasks">${h} h allouée${h>1?'s':''}</div></div>
+            <div class="workload-info"><div class="workload-name">${escapeHtml(m.nom)}</div><div class="workload-tasks">${durationWithUnit(h)} allouée${displayedLoad>1?'s':''}</div></div>
             <div class="workload-bar"><div class="workload-bar-fill ${lvl}" style="width:${pct}%"></div></div>
         </div>`;
-    }).join('')}<div style="margin-top:8px;font-size:0.78rem;color:var(--text-muted);text-align:right">Total : <strong>${totalH}</strong> h</div></div>`;
+    }).join('')}<div style="margin-top:8px;font-size:0.78rem;color:var(--text-muted);text-align:right">Total : <strong>${durationWithUnit(totalH)}</strong></div></div>`;
 }
 
 // #3 plan de charge temporel — grille personne × période (semaine/mois) avec taux vs capacité
@@ -9636,12 +9642,12 @@ function renderPlanCharge(comp, ft) {
     html += '</tr></thead><tbody>';
     for (const m of members) {
         const cap = capPer(m);
-        html += '<tr><td style="padding:4px 8px;white-space:nowrap;border-top:1px solid var(--border)">' + escapeHtml(m.nom) + ' <span style="color:var(--text-muted);font-size:0.7rem">(' + Math.round(cap) + 'h)</span></td>';
+        html += '<tr><td style="padding:4px 8px;white-space:nowrap;border-top:1px solid var(--border)">' + escapeHtml(m.nom) + ' <span style="color:var(--text-muted);font-size:0.7rem">(' + durationWithUnit(cap) + ')</span></td>';
         for (const p of periods) {
             const h = Math.round(((byMP[m.id] || {})[p] || 0) * 10) / 10;
             const col = cellColor(h, cap);
             const pct = cap > 0 ? Math.round(h / cap * 100) : 0;
-            html += '<td style="padding:3px 4px;text-align:center;border-top:1px solid var(--border)">' + (h > 0 ? '<div style="background:' + col + ';color:#fff;border-radius:4px;padding:2px 4px;font-weight:600;min-width:26px;display:inline-block" title="' + pct + '% de la capacité">' + h + '</div>' : '<span style="color:var(--text-muted)">·</span>') + '</td>';
+            html += '<td style="padding:3px 4px;text-align:center;border-top:1px solid var(--border)">' + (h > 0 ? '<div style="background:' + col + ';color:#fff;border-radius:4px;padding:2px 4px;font-weight:600;min-width:26px;display:inline-block" title="' + pct + '% de la capacité">' + durationText(h) + '</div>' : '<span style="color:var(--text-muted)">·</span>') + '</td>';
         }
         html += '</tr>';
     }
@@ -9848,12 +9854,16 @@ const convert = data => {
 async function loadAllData() {
     if (!gristReady) return;
     try {
-        const [td,pd,md]=await Promise.all([
+        const [td,pd,md,timeSettings]=await Promise.all([
             grist.docApi.fetchTable('Tasks'),
             grist.docApi.fetchTable('Projects'),
             grist.docApi.fetchTable('Team'),
+            grist.docApi.fetchTable('TaskFlowSettings').catch(() => null),
         ]);
         tasks=convert(td); projects=convert(pd); team=convert(md);
+        documentTimeSettings = TaskFlowTimeSettings.normalizeSettings(
+            timeSettings ? convert(timeSettings)[0] : null
+        );
         rebuildChildrenCache();
         try { statusCfg = await TF.loadStatusConfig(grist, 'Tasks', 'statut', tasks.map(t => t && t.statut)); } catch (e) {}
         render();

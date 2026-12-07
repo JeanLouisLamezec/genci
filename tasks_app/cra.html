@@ -10530,7 +10530,8 @@ async function performCraCellChange(taskId, dayMs, personId, qtyStr) {
     } else if (result.code === 'WEEKLY_CAPACITY_EXCEEDED') {
       toast(
         'Limite hebdomadaire dépassée : ' +
-        result.weeklyTotalHours + ' h / ' + result.weeklyCapacityHours + ' h'
+        fmtQty(result.weeklyTotalHours) + ' ' + unitAbbreviation() +
+        ' / ' + fmtQty(result.weeklyCapacityHours) + ' ' + unitAbbreviation()
       );
     } else if (result.code === 'CELL_WRITE_PENDING') {
       // Normalement absorbé par la file de la vue. Cette branche protège les

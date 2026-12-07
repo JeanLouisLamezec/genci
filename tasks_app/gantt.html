@@ -9220,7 +9220,7 @@ if (typeof globalThis !== 'undefined') {
         function configuredHoursPerDay() { return documentTimeSettings.hoursPerDay; }
         function configuredTimeUnit() { return documentTimeSettings.displayUnit === 'jours' ? 'j' : 'h'; }
         function configuredInputStep(unit) { return TaskFlowTimeSettings.inputStep(unit === 'j' ? 'jours' : 'heures'); }
-        let panelState = { open: false, kind: 'task', isNew: false, taskId: null, projectId: null, taskIndex: -1, taskList: [], editData: null, chargeUnits: {}, timeUnit: configuredTimeUnit() };
+        let panelState = { open: false, kind: 'task', isNew: false, taskId: null, projectId: null, taskIndex: -1, taskList: [], editData: null };
         let assignmentIntegration = null;  // Global pour les fonctions de sauvegarde
         let permissionRuntime = null;       // Identité courante, notamment pour l'override admin de suppression
         let userFilterStore = null;
@@ -9286,8 +9286,10 @@ if (typeof globalThis !== 'undefined') {
                 var capacityBlocked = blockedResults.some(function(member) {
                     return member.code === 'INSUFFICIENT_SHARED_CAPACITY';
                 });
-                var quantity = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(unplannedHours);
-                var message = 'Tâche enregistrée, mais ' + (unplannedHours > 0 ? quantity + ' h' : 'une partie de la charge') +
+                var quantity = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(
+                    TaskFlowTimeSettings.hoursToDisplayValue(unplannedHours, documentTimeSettings)
+                );
+                var message = 'Tâche enregistrée, mais ' + (unplannedHours > 0 ? quantity + ' ' + configuredTimeUnit() : 'une partie de la charge') +
                     ' ne peut pas être planifiée' + (memberNames.length ? ' pour ' + memberNames.join(', ') : '') + '.';
                 if (capacityBlocked) {
                     message += ' Aucune capacité libre n’est disponible sur la période modifiable.';
@@ -10629,7 +10631,7 @@ if (typeof globalThis !== 'undefined') {
             document.getElementById('ganttWrapper').classList.remove('panel-open');
             document.getElementById('panelOverlay').classList.remove('visible');
             hideTaskTooltip();
-            panelState = { open: false, kind: 'task', isNew: false, taskId: null, projectId: null, taskIndex: -1, taskList: panelState.taskList, editData: null, chargeUnits: {}, timeUnit: configuredTimeUnit() };
+            panelState = { open: false, kind: 'task', isNew: false, taskId: null, projectId: null, taskIndex: -1, taskList: panelState.taskList, editData: null };
             render();
         }
         function confirmClosePanel() {
@@ -10658,10 +10660,6 @@ if (typeof globalThis !== 'undefined') {
             panelState.editData = cloneEditableTaskData(initialData);
             panelState.assignmentModes = {};
             panelState.originalAssignmentModes = {};
-            panelState.chargeUnits = {};
-            panelState.timeUnit = configuredTimeUnit();
-            (initialData.assignees || []).forEach(function(id) { panelState.chargeUnits[id] = configuredTimeUnit(); });
-
             renderPanel();
             openPanel();
             if (gristReady) grist.setSelectedRows([taskId]);
@@ -11028,8 +11026,6 @@ if (typeof globalThis !== 'undefined') {
                 },
                 assignmentModes: {},
                 originalAssignmentModes: {},
-                chargeUnits: {},
-                timeUnit: configuredTimeUnit(),
                 creationPermissionSnapshot: creationPermissionSnapshot
             };
             renderPanel();
@@ -11412,14 +11408,13 @@ if (typeof globalThis !== 'undefined') {
             }).join('');
 
             // #3 : charge par personne. Le stockage reste en heures ; l'unité
-            // choisie ici ne concerne que la saisie et l'affichage du panneau.
-            const timeUnit = GanttTaskPanelRules.normalizeUnit(panelState.timeUnit);
+            // de saisie et d'affichage est celle configurée pour le document.
+            const timeUnit = configuredTimeUnit();
             const formatPanelDuration = function(hours) {
                 return GanttTaskPanelRules.hoursToDisplayValue(hours, timeUnit, configuredHoursPerDay()) + ' ' + timeUnit;
             };
             const chargeOf = (mid) => { const c = (data.charges || []).find(x => x.teamId === mid); return c ? c.heures : 0; };
-            const chargeUnitOf = (mid) => GanttTaskPanelRules.normalizeUnit(panelState.chargeUnits && panelState.chargeUnits[mid]);
-            const chargeDisplayOf = (mid) => GanttTaskPanelRules.hoursToDisplayValue(chargeOf(mid), chargeUnitOf(mid), configuredHoursPerDay());
+            const chargeDisplayOf = (mid) => GanttTaskPanelRules.hoursToDisplayValue(chargeOf(mid), timeUnit, configuredHoursPerDay());
             const chargeTotalH = (data.charges || []).reduce((sum, c) => (data.assignees.includes(c.teamId) ? sum + (Number(c.heures) || 0) : sum), 0);
             const chargeValidation = getTaskChargeValidation(data);
             const chargeValidationHtml = chargeValidation.ok ? '' : '<div class="panel-validation-error" style="margin-top:8px;margin-bottom:0">' + escapeHtml(getChargeValidationMessage(chargeValidation)) + '</div>';
@@ -11518,7 +11513,6 @@ if (typeof globalThis !== 'undefined') {
                     '</div></div>' +
                     (data.type === 'tache' ?
                         '<div class="prop-row" data-panel-field="time"><span class="prop-label">Temps prévu</span><div class="prop-value">' +
-                            '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px"><span style="font-size:0.74rem;color:var(--text-muted)">Unité · 1 j = ' + configuredHoursPerDay() + ' h</span><select aria-label="Unité du temps prévu" title="1 jour = ' + configuredHoursPerDay() + ' heures" onchange="updateTaskTimeUnit(this.value)" style="width:auto;font-size:0.78rem"><option value="j" ' + (timeUnit === 'j' ? 'selected' : '') + '>Jours (j)</option><option value="h" ' + (timeUnit === 'h' ? 'selected' : '') + '>Heures (h)</option></select></div>' +
                             '<div class="tc-grid">' +
                                 '<div class="tc-box"><div class="tcl">Estimé</div><div class="tcv"><input type="number" min="0" step="' + configuredInputStep(timeUnit) + '" value="' + (estimDisplay || '') + '" placeholder="0" onchange="updateTaskTimeField(\'estimationH\', this.value)"><small>' + timeUnit + '</small></div></div>' +
                                 '<div class="tc-box"><div class="tcl">Passé</div><div class="tcv"><input type="number" min="0" step="' + configuredInputStep(timeUnit) + '" value="' + (passeDisplay || '') + '" placeholder="0" ' + (CRA_ACTIVE ? 'readonly title="Saisi via la Feuille de temps" ' : '') + 'onchange="updateTaskTimeField(\'tempsPasse\', this.value)"><small>' + timeUnit + '</small></div></div>' +
@@ -11526,9 +11520,8 @@ if (typeof globalThis !== 'undefined') {
                             (estim > 0 ? '<div class="tc-bar"><i class="' + (timeOver ? 'over' : '') + '" style="width:' + timePercent + '%"></i></div><div class="tc-foot"><span>' + Math.round((passe/estim)*100) + '% consommé</span><span>reste ' + formatPanelDuration(Math.max(estim-passe,0)) + '</span></div>' : '') +
                             ((data.assignees.length && TASK_COLS.has('charges')) ? '<div style="margin-top:13px"><div class="prop-label" style="margin-bottom:6px">Charge par personne</div>' + data.assignees.map(function(id){ 
                                 var mode = panelState.assignmentModes && panelState.assignmentModes[id] ? panelState.assignmentModes[id] : 'uniforme';
-                                var unit = chargeUnitOf(id);
                                 var displayValue = chargeDisplayOf(id);
-                                return '<div class="charge-row" style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><span class="an" style="flex:0 0 120px">'+escapeHtml(getTeamMemberName(id))+'</span><input type="number" min="0" step="'+configuredInputStep(unit)+'" value="'+(displayValue || '')+'" placeholder="0" data-panel-change="update-charge" data-member-id="'+safeRecordId(id)+'" style="width:70px"><select aria-label="Unité de charge pour '+escapeHtml(getTeamMemberName(id))+'" title="1 jour = '+configuredHoursPerDay()+' heures" data-panel-change="update-charge-unit" data-member-id="'+safeRecordId(id)+'" style="flex:0 0 52px;font-size:0.78rem"><option value="j" '+(unit==='j'?'selected':'')+'>j</option><option value="h" '+(unit==='h'?'selected':'')+'>h</option></select><select data-panel-change="update-assignment-mode" data-member-id="'+safeRecordId(id)+'" style="flex:0 0 140px;font-size:0.78rem"><option value="uniforme" '+(mode==='uniforme'?'selected':'')+'>Régulier</option><option value="ponctuel" '+(mode==='ponctuel'?'selected':'')+'>Ponctuel</option></select></div>';
+                                return '<div class="charge-row" style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><span class="an" style="flex:0 0 120px">'+escapeHtml(getTeamMemberName(id))+'</span><input type="number" min="0" step="'+configuredInputStep(timeUnit)+'" value="'+(displayValue || '')+'" placeholder="0" data-panel-change="update-charge" data-member-id="'+safeRecordId(id)+'" style="width:70px"><span style="font-size:0.75rem;color:var(--text-muted)">'+timeUnit+'</span><select data-panel-change="update-assignment-mode" data-member-id="'+safeRecordId(id)+'" style="flex:0 0 140px;font-size:0.78rem"><option value="uniforme" '+(mode==='uniforme'?'selected':'')+'>Régulier</option><option value="ponctuel" '+(mode==='ponctuel'?'selected':'')+'>Ponctuel</option></select></div>';
                             }).join('') + chargeValidationHtml + '<div style="margin-top:6px;font-size:0.78rem;color:var(--text-muted)">Total : <strong>' + formatPanelDuration(chargeTotalH) + '</strong></div></div>' : '') + chargeConsolHtml +
                         '</div></div>' : '') +
                     (data.type === 'tache' ?
@@ -11627,7 +11620,9 @@ if (typeof globalThis !== 'undefined') {
             return GanttTaskPanelRules.validateChargeBudget(data.assignees, data.charges, data.estimationH);
         }
         function formatChargeHours(value) {
-            return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 3 }).format(Number(value) || 0) + ' h';
+            return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 3 }).format(
+                TaskFlowTimeSettings.hoursToDisplayValue(value, documentTimeSettings)
+            ) + ' ' + configuredTimeUnit();
         }
         function getChargeValidationMessage(validation, changedMemberId) {
             if (validation && validation.code === 'CHARGE_BUDGET_EXCEEDED') {
@@ -11651,33 +11646,16 @@ if (typeof globalThis !== 'undefined') {
             const suffix = names.length ? ' pour ' + names.join(', ') : '';
             return 'Renseignez une charge supérieure à 0' + suffix + ' avant d\'enregistrer l\'affectation.';
         }
-        function updateChargeUnit(memberId, value) {
-            if (!panelState.chargeUnits) panelState.chargeUnits = {};
-            panelState.chargeUnits[memberId] = GanttTaskPanelRules.normalizeUnit(value);
-            renderPanel();
-        }
-        function updateTaskTimeUnit(value) {
-            const unit = GanttTaskPanelRules.normalizeUnit(value);
-            panelState.timeUnit = unit;
-            // Le sélecteur global aligne l'unité des affectations existantes ;
-            // une affectation peut ensuite être ajustée individuellement.
-            if (!panelState.chargeUnits) panelState.chargeUnits = {};
-            (panelState.editData?.assignees || []).forEach(function(memberId) {
-                panelState.chargeUnits[memberId] = unit;
-            });
-            renderPanel();
-        }
         function updateTaskTimeField(field, value) {
             const hours = value === '' || value == null
                 ? null
-                : GanttTaskPanelRules.displayValueToHours(value, panelState.timeUnit, configuredHoursPerDay());
+                : GanttTaskPanelRules.displayValueToHours(value, configuredTimeUnit(), configuredHoursPerDay());
             updateField(field, hours);
         }
         function updateCharge(memberId, value) {
             const data = panelState.editData; if (!data) return;
             if (!Array.isArray(data.charges)) data.charges = [];
-            const unit = GanttTaskPanelRules.normalizeUnit(panelState.chargeUnits && panelState.chargeUnits[memberId]);
-            const h = GanttTaskPanelRules.displayValueToHours(value, unit, configuredHoursPerDay());
+            const h = GanttTaskPanelRules.displayValueToHours(value, configuredTimeUnit(), configuredHoursPerDay());
             const existing = data.charges.find(c => c.teamId === memberId);
             if (existing) existing.heures = h; else data.charges.push({ teamId: memberId, heures: h });
             const validation = getTaskChargeValidation(data);
@@ -11731,10 +11709,6 @@ if (typeof globalThis !== 'undefined') {
                     data.assignees = restoredAssignees;
                     data.charges = restoredCharges;
                     panelState.assignmentModes = { ...(options.assignmentModes || panelState.originalAssignmentModes || {}) };
-                    panelState.chargeUnits = {};
-                    data.assignees.forEach(function(memberId) {
-                        panelState.chargeUnits[memberId] = 'j';
-                    });
                     renderPanel();
                 }
                 render();
@@ -11957,7 +11931,6 @@ if (typeof globalThis !== 'undefined') {
                 if (!memberId) return;
                 event.stopPropagation();
                 if (control.dataset.panelChange === 'update-charge') updateCharge(memberId, control.value);
-                else if (control.dataset.panelChange === 'update-charge-unit') updateChargeUnit(memberId, control.value);
                 else if (control.dataset.panelChange === 'update-assignment-mode') updateAssignmentMode(memberId, control.value);
             };
             container.addEventListener('click', handler);
@@ -12040,8 +12013,6 @@ if (typeof globalThis !== 'undefined') {
                 return;
             }
             data.assignees.push(id);
-            if (!panelState.chargeUnits) panelState.chargeUnits = {};
-            panelState.chargeUnits[id] = 'j';
             if (!panelState.assignmentModes) panelState.assignmentModes = {};
             panelState.assignmentModes[id] = panelState.assignmentModes[id] || 'uniforme';
             const validation = getTaskChargeValidation(data);
@@ -12059,7 +12030,6 @@ if (typeof globalThis !== 'undefined') {
             if (idx !== -1) {
                 data.assignees.splice(idx, 1);
                 data.charges = (data.charges || []).filter(function(charge) { return charge.teamId !== id; });
-                if (panelState.chargeUnits) delete panelState.chargeUnits[id];
                 if (panelState.assignmentModes) delete panelState.assignmentModes[id];
                 syncLocalTask();  // FIX
                 if (!panelState.isNew && gristReady) saveTaskToGrist();

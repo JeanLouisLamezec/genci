@@ -9186,6 +9186,14 @@ if (typeof globalThis !== 'undefined') {
         // STATE
         // ═══════════════════════════════════════════════════════════════════════
         let tasks = [], team = [], projects = [], actions = [], kanbanSteps = [], gristReady = false;  // NOUVEAU: actions + kanbanSteps
+        let documentTimeSettings = TaskFlowTimeSettings.normalizeSettings();
+        const timeUnit = () => TaskFlowTimeSettings.displayUnitSymbol(documentTimeSettings);
+        const durationText = (hours) => String(Math.round(TaskFlowTimeSettings.hoursToDisplayValue(hours, documentTimeSettings) * 100) / 100).replace('.', ',');
+        // Les champs numériques utilisent le format HTML normalisé; les libellés restent localisés.
+        const durationInputValue = (hours) => String(Math.round(TaskFlowTimeSettings.hoursToDisplayValue(hours, documentTimeSettings) * 100) / 100);
+        const durationWithUnit = (hours) => durationText(hours) + ' ' + timeUnit();
+        const durationStep = () => TaskFlowTimeSettings.inputStep(documentTimeSettings.displayUnit);
+        const durationToHours = (value) => TaskFlowTimeSettings.displayValueToHours(value, documentTimeSettings);
         let schemaInitializing = false; // Empêche les écritures pendant l'initialisation du schéma
         let TASK_COLS = new Set(); // colonnes reelles de la table Tasks (sweet spot : charges/dateCloture n'existent que si le widget Plan a ete ouvert)
         let CRA_ACTIVE = false; // si la Feuille de temps (TimeEntries) est active, tempsPasse devient un rollup CRA -> saisie manuelle figee (anti-doublon)
@@ -9319,6 +9327,7 @@ if (typeof globalThis !== 'undefined') {
             if (field === 'dateDebut' || field === 'dateEcheance') {
                 value = value ? dateToGrist(parseInputDate(value)) : null;
             }
+            if (field === 'estimationH') value = value == null ? null : durationToHours(value);
             // Auto-set dateDebut si vide mais dateEcheance fournie
             if (field === 'dateEcheance' && value && !data.dateDebut) {
                 data.dateDebut = value;
@@ -10188,7 +10197,8 @@ if $projet and $projet.responsable:
                     projectsRaw,
                     entitesRaw,
                     programmesRaw,
-                    kanbanStepsRaw
+                    kanbanStepsRaw,
+                    timeSettingsRaw
                 ] = await Promise.all([
                     grist.docApi.fetchTable('Tasks'),
                     grist.docApi.fetchTable('Actions'),
@@ -10196,7 +10206,8 @@ if $projet and $projet.responsable:
                     grist.docApi.fetchTable('Projects'),
                     grist.docApi.fetchTable('Entites'),
                     grist.docApi.fetchTable('Programmes'),
-                    grist.docApi.fetchTable('KanbanSteps')
+                    grist.docApi.fetchTable('KanbanSteps'),
+                    grist.docApi.fetchTable('TaskFlowSettings').catch(() => null)
                 ]);
                 
                 if (PERF_DEBUG) {
@@ -10224,6 +10235,9 @@ if $projet and $projet.responsable:
                 programmes = convertGristToRecords(programmesRaw);
                 
                 kanbanSteps = convertGristToRecords(kanbanStepsRaw);
+                documentTimeSettings = TaskFlowTimeSettings.normalizeSettings(
+                    timeSettingsRaw ? convertGristToRecords(timeSettingsRaw)[0] : null
+                );
                 console.log('[DIAG kanban steps] rawKanbanSteps:', kanbanSteps);
                 const activeKanbanSteps = kanbanSteps.filter(s => s.actif !== false);
                 console.log('[DIAG kanban steps] activeKanbanSteps:', activeKanbanSteps);
@@ -11339,8 +11353,8 @@ if $projet and $projet.responsable:
                     <div class="prop-row">
                         <span class="prop-label">Estimation</span>
                         <div class="prop-value">
-                            <input type="number" min="0" step="0.5" value="${data.estimationH || ''}" placeholder="0" onchange="updateActionField('estimationH', parseFloat(this.value) || null)" style="width:80px">
-                            <span style="margin-left:6px;font-size:0.85rem;color:var(--text-muted)">heures</span>
+                            <input type="number" min="0" step="${durationStep()}" value="${durationInputValue(data.estimationH || 0) || ''}" placeholder="0" onchange="updateActionField('estimationH', parseFloat(this.value) || null)" style="width:80px">
+                            <span style="margin-left:6px;font-size:0.85rem;color:var(--text-muted)">${timeUnit()}</span>
                         </div>
                     </div>
                     <div class="prop-row pr-prog">

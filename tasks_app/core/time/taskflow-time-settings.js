@@ -60,6 +60,32 @@
         return normalizeDisplayUnit(displayUnit) === 'jours' ? 0.25 : 0.5;
     }
 
+    // Les colonnes métier continuent de stocker des heures. Ces helpers sont
+    // le seul endroit où la convention documentaire est appliquée aux widgets
+    // afin d'éviter qu'un écran affiche par erreur des heures avec un libellé
+    // « jours » (ou l'inverse).
+    function displayUnitSymbol(settings) {
+        return normalizeSettings(settings).displayUnit === 'jours' ? 'j' : 'h';
+    }
+
+    function hoursToDisplayValue(hours, settings) {
+        var numeric = Number(hours);
+        if (!Number.isFinite(numeric)) return 0;
+        var normalized = normalizeSettings(settings);
+        return normalized.displayUnit === 'jours'
+            ? numeric / normalized.hoursPerDay
+            : numeric;
+    }
+
+    function displayValueToHours(value, settings) {
+        var numeric = Number(value);
+        if (!Number.isFinite(numeric)) return 0;
+        var normalized = normalizeSettings(settings);
+        return normalized.displayUnit === 'jours'
+            ? numeric * normalized.hoursPerDay
+            : numeric;
+    }
+
     async function load(grist) {
         var docApi = grist && (grist.docApi || grist);
         if (!docApi || typeof docApi.fetchTable !== 'function') {
@@ -90,6 +116,9 @@
         weeklyCapacityForMember: weeklyCapacityForMember,
         dayCapacityForMember: dayCapacityForMember,
         inputStep: inputStep,
+        displayUnitSymbol: displayUnitSymbol,
+        hoursToDisplayValue: hoursToDisplayValue,
+        displayValueToHours: displayValueToHours,
         load: load
     };
 

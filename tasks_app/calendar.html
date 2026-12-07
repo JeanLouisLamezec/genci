@@ -9265,6 +9265,16 @@ if (typeof globalThis !== 'undefined') {
         // STATE
         // ═══════════════════════════════════════════════════════════════════════
         let tasks = [], team = [], projects = [], gristReady = false;
+        let documentTimeSettings = TaskFlowTimeSettings.normalizeSettings();
+        const timeUnit = () => TaskFlowTimeSettings.displayUnitSymbol(documentTimeSettings);
+        const displayDuration = (hours) => TaskFlowTimeSettings.hoursToDisplayValue(hours, documentTimeSettings);
+        const durationText = (hours) => String(Math.round(displayDuration(hours) * 100) / 100).replace('.', ',');
+        // Les champs <input type="number"> attendent une valeur normalisée avec un point.
+        // Le format avec virgule reste réservé aux libellés visibles.
+        const durationInputValue = (hours) => String(Math.round(displayDuration(hours) * 100) / 100);
+        const durationWithUnit = (hours) => durationText(hours) + ' ' + timeUnit();
+        const durationStep = () => TaskFlowTimeSettings.inputStep(documentTimeSettings.displayUnit);
+        const durationToHours = (value) => TaskFlowTimeSettings.displayValueToHours(value, documentTimeSettings);
         let TASK_COLS = new Set(); // colonnes reelles de Tasks (sweet spot : charges/dateCloture n'existent que si le widget Plan a ete ouvert)
         let CRA_ACTIVE = false; // Feuille de temps active -> tempsPasse = rollup CRA, saisie manuelle figee (anti-doublon)
         function pruneTaskRecord(rec) { if (TASK_COLS.size) { for (const k in rec) if (!TASK_COLS.has(k)) delete rec[k]; } return rec; }
@@ -9611,6 +9621,7 @@ if (typeof globalThis !== 'undefined') {
             try { const _raw = await grist.docApi.fetchTable('Tasks'); TASK_COLS = new Set(Object.keys(_raw || {})); tasks = convertGristToRecords(_raw); } catch (e) { tasks = []; }
             try { team = convertGristToRecords(await grist.docApi.fetchTable('Team')); } catch (e) { team = []; }
             try { projects = convertGristToRecords(await grist.docApi.fetchTable('Projects')); } catch (e) { projects = []; }
+            try { documentTimeSettings = await TaskFlowTimeSettings.load(grist); } catch (e) { documentTimeSettings = TaskFlowTimeSettings.normalizeSettings(); }
             gristReady = true;
             rebuildChildrenCache();
             try { statusCfg = await TF.loadStatusConfig(grist, 'Tasks', 'statut', tasks.map(t => t && t.statut)); } catch (e) {}
@@ -10772,13 +10783,13 @@ if (typeof globalThis !== 'undefined') {
             }
             ).join('');
 
-            // #3 : charge par personne (heures par assigné)
+            // #3 : charge par personne (stockée en heures, affichée selon le réglage documentaire)
             const chargeOf = (mid) => { const c = (data.charges || []).find(x => x.teamId === mid); return c ? c.heures : 0; };
             const chargeTotalH = (data.charges || []).reduce((sum, c) => (data.assignees.includes(c.teamId) ? sum + (Number(c.heures) || 0) : sum), 0);
             const chargeDescs = (!panelState.isNew && panelState.taskId) ? getAllDescendants(panelState.taskId) : [];
             const chargeConsol = chargeDescs.length ? TF.chargeByMember([{ charges: TF.chargesToJson(data.charges) }].concat(chargeDescs)) : null;
-            const chargeConsolHtml = (chargeConsol && Object.keys(chargeConsol).length) ? ('<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)"><div class="prop-label" style="margin-bottom:6px">Consolidé (avec sous-tâches)</div>' + Object.keys(chargeConsol).map(function(tid){ return '<div class="charge-row"><span class="an">' + escapeHtml(getTeamMemberName(Number(tid))) + '</span><span style="font-weight:600;font-size:0.82rem">' + chargeConsol[tid] + ' h</span></div>'; }).join('') + '<div style="margin-top:6px;font-size:0.78rem;color:var(--text-muted)">Total consolidé : <strong>' + Object.values(chargeConsol).reduce(function(s,h){ return s + h; }, 0) + '</strong> h</div></div>') : '';
-            const chargeRows = data.assignees.map(id => `<div style="display:flex;align-items:center;gap:8px"><span style="flex:1;font-size:0.8rem">${escapeHtml(getTeamMemberName(id))}</span><input type="number" min="0" step="0.5" value="${chargeOf(id)}" data-panel-change="update-charge" data-member-id="${safeRecordId(id)}" style="width:64px;padding:4px 6px;border:1px solid var(--border);border-radius:6px"><span style="font-size:0.75rem;color:var(--text-muted)">h</span></div>`).join('');
+            const chargeConsolHtml = (chargeConsol && Object.keys(chargeConsol).length) ? ('<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)"><div class="prop-label" style="margin-bottom:6px">Consolidé (avec sous-tâches)</div>' + Object.keys(chargeConsol).map(function(tid){ return '<div class="charge-row"><span class="an">' + escapeHtml(getTeamMemberName(Number(tid))) + '</span><span style="font-weight:600;font-size:0.82rem">' + durationWithUnit(chargeConsol[tid]) + '</span></div>'; }).join('') + '<div style="margin-top:6px;font-size:0.78rem;color:var(--text-muted)">Total consolidé : <strong>' + durationWithUnit(Object.values(chargeConsol).reduce(function(s,h){ return s + h; }, 0)) + '</strong></div></div>') : '';
+            const chargeRows = data.assignees.map(id => `<div style="display:flex;align-items:center;gap:8px"><span style="flex:1;font-size:0.8rem">${escapeHtml(getTeamMemberName(id))}</span><input type="number" min="0" step="${durationStep()}" value="${durationInputValue(chargeOf(id))}" data-panel-change="update-charge" data-member-id="${safeRecordId(id)}" style="width:64px;padding:4px 6px;border:1px solid var(--border);border-radius:6px"><span style="font-size:0.75rem;color:var(--text-muted)">${timeUnit()}</span></div>`).join('');
 
             // Dépendances
             const depsChips = data.dependDe.map(id => {
@@ -10801,6 +10812,8 @@ if (typeof globalThis !== 'undefined') {
             const tagsChips = data.tags.map((tag, index) => `<span class="tag-chip">#${escapeHtml(tag)}<span class="remove" onclick="removeTagAt(${index})">×</span></span>`).join('');
             const estim = data.estimationH || 0;
             const passe = data.tempsPasse || 0;
+            const estimDisplay = durationInputValue(estim);
+            const passeDisplay = durationInputValue(passe);
             const timePercent = estim > 0 ? Math.min((passe / estim) * 100, 100) : 0;
             const timeOver = passe > estim && estim > 0;
 
@@ -10889,11 +10902,11 @@ if (typeof globalThis !== 'undefined') {
                         <span class="prop-label">Temps &amp; charge</span>
                         <div class="prop-value">
                             <div class="tc-grid">
-                                <div class="tc-box"><div class="tcl">Estimé</div><div class="tcv"><input type="number" min="0" step="0.5" value="${estim || ''}" placeholder="0" onchange="updateField('estimationH', parseFloat(this.value) || null)"><small>h</small></div></div>
-                                <div class="tc-box"><div class="tcl">Passé${CRA_ACTIVE ? ' <span style="font-weight:400;opacity:.6">(Feuille de temps)</span>' : ''}</div><div class="tcv"><input type="number" min="0" step="0.5" value="${passe || ''}" placeholder="0" ${CRA_ACTIVE ? 'readonly title="Saisi via la Feuille de temps"' : ''} onchange="updateField('tempsPasse', parseFloat(this.value) || null)"><small>h</small></div></div>
+                                <div class="tc-box"><div class="tcl">Estimé</div><div class="tcv"><input type="number" min="0" step="${durationStep()}" value="${estimDisplay || ''}" placeholder="0" onchange="updateField('estimationH', parseFloat(this.value) || null)"><small>${timeUnit()}</small></div></div>
+                                <div class="tc-box"><div class="tcl">Passé${CRA_ACTIVE ? ' <span style="font-weight:400;opacity:.6">(Feuille de temps)</span>' : ''}</div><div class="tcv"><input type="number" min="0" step="${durationStep()}" value="${passeDisplay || ''}" placeholder="0" ${CRA_ACTIVE ? 'readonly title="Saisi via la Feuille de temps"' : ''} onchange="updateField('tempsPasse', parseFloat(this.value) || null)"><small>${timeUnit()}</small></div></div>
                             </div>
-                            ${estim > 0 ? `<div class="tc-bar"><i class="${timeOver ? 'over' : ''}" style="width:${timePercent}%"></i></div><div class="tc-foot"><span>${Math.round((passe/estim)*100)}% consommé</span><span>reste ${Math.max(estim-passe,0)} h</span></div>` : ''}
-                            ${(data.assignees.length && TASK_COLS.has('charges')) ? `<div style="margin-top:13px"><div class="prop-label" style="margin-bottom:6px">Charge par personne</div>${data.assignees.map(id => `<div class="charge-row"><span class="an">${escapeHtml(getTeamMemberName(id))}</span><input type="number" min="0" step="0.5" value="${chargeOf(id)}" data-panel-change="update-charge" data-member-id="${safeRecordId(id)}"><span style="font-size:0.75rem;color:var(--text-muted)">h</span></div>`).join('')}<div style="margin-top:6px;font-size:0.78rem;color:var(--text-muted)">Total : <strong>${chargeTotalH}</strong> h</div></div>` : ''}${chargeConsolHtml}
+                            ${estim > 0 ? `<div class="tc-bar"><i class="${timeOver ? 'over' : ''}" style="width:${timePercent}%"></i></div><div class="tc-foot"><span>${Math.round((passe/estim)*100)}% consommé</span><span>reste ${durationWithUnit(Math.max(estim-passe,0))}</span></div>` : ''}
+                            ${(data.assignees.length && TASK_COLS.has('charges')) ? `<div style="margin-top:13px"><div class="prop-label" style="margin-bottom:6px">Charge par personne</div>${data.assignees.map(id => `<div class="charge-row"><span class="an">${escapeHtml(getTeamMemberName(id))}</span><input type="number" min="0" step="${durationStep()}" value="${durationInputValue(chargeOf(id))}" data-panel-change="update-charge" data-member-id="${safeRecordId(id)}"><span style="font-size:0.75rem;color:var(--text-muted)">${timeUnit()}</span></div>`).join('')}<div style="margin-top:6px;font-size:0.78rem;color:var(--text-muted)">Total : <strong>${durationWithUnit(chargeTotalH)}</strong></div></div>` : ''}${chargeConsolHtml}
                         </div>
                     </div>` : ''}
                     ${data.type === 'tache' ? `
@@ -10990,7 +11003,7 @@ if (typeof globalThis !== 'undefined') {
         function updateCharge(memberId, value) {
             const data = panelState.editData; if (!data) return;
             if (!Array.isArray(data.charges)) data.charges = [];
-            const h = Math.max(0, Number(value) || 0);
+            const h = Math.max(0, durationToHours(Number(value) || 0));
             const existing = data.charges.find(c => c.teamId === memberId);
             if (existing) existing.heures = h; else data.charges.push({ teamId: memberId, heures: h });
             syncLocalTask(); if (!panelState.isNew && gristReady) saveTaskToGrist(); renderPanelTask();
@@ -11002,6 +11015,9 @@ if (typeof globalThis !== 'undefined') {
             // BUG-01 FIX: Convert date strings to Grist timestamps using robust parsing
             if (field === 'dateDebut' || field === 'dateEcheance') {
                 value = value ? dateToGrist(parseInputDate(value)) : null;
+            }
+            if (field === 'estimationH' || field === 'tempsPasse') {
+                value = value == null ? null : durationToHours(value);
             }
             // dateCloture auto : posee au statut terminal, effacee si reouverture
             if (field === 'statut') { const _wasT = TF.isTerminal(statusCfg, data.statut), _nowT = TF.isTerminal(statusCfg, value); if (_nowT && !_wasT) data.dateCloture = Math.floor(Date.now() / 1000); else if (!_nowT && _wasT) data.dateCloture = null; }

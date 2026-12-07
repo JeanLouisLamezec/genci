@@ -33,4 +33,13 @@ describe('TaskFlowTimeSettings', () => {
     expect(settings.inputStep('heures')).toBe(0.5);
     expect(settings.inputStep('jours')).toBe(0.25);
   });
+
+  test('convertit exclusivement aux frontières affichage/saisie', () => {
+    const configured = { heuresParJour: 8, uniteAffichageDefaut: 'jours' };
+    expect(settings.displayUnitSymbol(configured)).toBe('j');
+    expect(settings.hoursToDisplayValue(160, configured)).toBe(20);
+    expect(settings.displayValueToHours(160, configured)).toBe(1280);
+    expect(settings.displayValueToHours(20, configured)).toBe(160);
+    expect(settings.displayUnitSymbol({ uniteAffichageDefaut: 'heures' })).toBe('h');
+  });
 });
