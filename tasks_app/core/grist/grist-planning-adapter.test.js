@@ -155,14 +155,13 @@ describe('Grist Planning Adapter - Réconciliation', () => {
     expect(result2.actions.length).toBe(0);
   });
   
-  test('Une modification de capacité produit une mise à jour de capaciteDisponible', async () => {
-    // Ajouter une disponibilité
+  test('Une disponibilité quotidienne SIRH produit une mise à jour de capaciteDisponible', async () => {
+    // Fait quotidien SIRH : aucune plage dateDebut/dateFin n'est fournie.
     await mockGrist.applyUserActions([
       ['AddRecord', 'Disponibilites', null, {
         membre: 1,
         type: 'conges',
-        dateDebut: 1719792000,
-        dateFin: 1719792000,
+        date: 1719792000,
         dispo: 0.5
       }]
     ]);

@@ -151,6 +151,21 @@ function normalizeCivilDate(value) {
   return null;
 }
 
+// Les intégrations SIRH récentes fournissent un fait journalier dans `date`.
+// Les anciens écrans et le calculateur de capacité manipulent des intervalles :
+// ce helper est volontairement ici, à la frontière commune, afin qu'aucun
+// appelant ne doive réimplémenter (ou oublier) la conversion date -> [date, date].
+function normalizeAvailabilityDateRange(availability) {
+  const row = availability || {};
+  const hasDailyDate = row.date !== null && row.date !== undefined && row.date !== '';
+  const sourceDate = hasDailyDate ? row.date : null;
+  return {
+    startDate: normalizeCivilDate(hasDailyDate ? sourceDate : row.dateDebut),
+    endDate: normalizeCivilDate(hasDailyDate ? sourceDate : row.dateFin),
+    dateField: hasDailyDate ? 'date' : null
+  };
+}
+
 // ============================================================================
 // VALIDATION
 // ============================================================================
@@ -224,17 +239,18 @@ function validateCapacityInput(input) {
         });
       }
       
-      // Valider les dates avec normalisation stricte
-      const startDate = normalizeCivilDate(avail.dateDebut);
-      const endDate = normalizeCivilDate(avail.dateFin);
+      // Accepte un fait quotidien `date` ou une plage historique.
+      const dateRange = normalizeAvailabilityDateRange(avail);
+      const startDate = dateRange.startDate;
+      const endDate = dateRange.endDate;
       
       if (!startDate) {
         errors.push({
           code: 'INVALID_AVAILABILITY_DATE',
           index: i,
-          field: 'dateDebut',
-          value: avail.dateDebut,
-          message: `dateDebut est invalide ou manquante`
+          field: dateRange.dateField || 'dateDebut',
+          value: dateRange.dateField ? avail.date : avail.dateDebut,
+          message: `${dateRange.dateField || 'dateDebut'} est invalide ou manquante`
         });
       }
       
@@ -242,9 +258,9 @@ function validateCapacityInput(input) {
         errors.push({
           code: 'INVALID_AVAILABILITY_DATE',
           index: i,
-          field: 'dateFin',
-          value: avail.dateFin,
-          message: `dateFin est invalide ou manquante`
+          field: dateRange.dateField || 'dateFin',
+          value: dateRange.dateField ? avail.date : avail.dateFin,
+          message: `${dateRange.dateField || 'dateFin'} est invalide ou manquante`
         });
       }
       
@@ -331,9 +347,11 @@ function buildDesiredMemberDailyCapacities(input) {
   const availabilityMap = new Map();
   
   for (const avail of availabilities) {
-    // Normaliser les dates avant validation
-    const availStart = normalizeCivilDate(avail.dateDebut);
-    const availEnd = normalizeCivilDate(avail.dateFin);
+    // Le service accepte directement les faits SIRH journaliers et les
+    // anciennes plages, sans dépendre du widget qui l'appelle.
+    const dateRange = normalizeAvailabilityDateRange(avail);
+    const availStart = dateRange.startDate;
+    const availEnd = dateRange.endDate;
     const dispoRatio = typeof avail.dispo === 'number' ? avail.dispo : 1;
     
     if (!availStart || !availEnd) continue;

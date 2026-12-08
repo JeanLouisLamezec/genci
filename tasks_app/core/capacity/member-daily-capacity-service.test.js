@@ -167,6 +167,26 @@ describe('Member Daily Capacity Service', () => {
       expect(result.capacities[2].disponibiliteRatio).toBe(1);
       expect(result.capacities[2].capaciteDisponible).toBe(7);
     });
+
+    test('accepte un fait quotidien SIRH sans dateDebut ni dateFin', () => {
+      const result = buildDesiredMemberDailyCapacities({
+        memberId: 1,
+        weeklyCapacity: 35,
+        availabilities: [
+          { date: '2026-07-14', dispo: 0 }
+        ],
+        startDate: '2026-07-13',
+        endDate: '2026-07-15',
+        defaultWeeklyCapacity: 35
+      });
+
+      expect(result.errors).toEqual([]);
+      expect(result.capacities[1]).toMatchObject({
+        date: '2026-07-14',
+        disponibiliteRatio: 0,
+        capaciteDisponible: 0
+      });
+    });
     
     test('devrait prendre le ratio minimum en cas de chevauchement', () => {
       const result = buildDesiredMemberDailyCapacities({
