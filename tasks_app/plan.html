@@ -28,8 +28,8 @@ html,body{height:100%}
 body{background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
 #app{display:flex;flex-direction:column;height:100vh}
 .bar{display:grid;grid-template-columns:auto minmax(360px,1fr) auto;align-items:center;gap:12px;padding:10px 18px;border-bottom:1px solid var(--border)}
-.bar-left,.bar-right{display:flex;align-items:center;gap:10px;white-space:nowrap}
-.bar-time{display:flex;justify-content:center;min-width:0}
+.bar-left,.bar-right{display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap}
+.bar-time{display:flex;justify-content:center;min-width:0;overflow:hidden}
 .title{display:flex;align-items:center;gap:8px;font-size:1.1rem;font-weight:700;color:var(--primary);flex:none}
 .title .ic{font-size:1.2rem}
 .seg{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
@@ -38,9 +38,10 @@ body{background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-apple-syste
 .btn{background:var(--surface-2);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:5px 10px;cursor:pointer;font-size:0.82rem}
 .btn:hover{background:var(--surface-3)}
 .btn.ghost{background:transparent;color:var(--text-muted)}
-.nav{display:inline-flex;align-items:center;gap:4px;padding:3px;background:var(--surface-2);border:1px solid var(--border);border-radius:calc(var(--radius) + 2px)}
+.nav{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;width:100%;padding:3px;background:var(--surface-2);border:1px solid var(--border);border-radius:calc(var(--radius) + 2px)}
 .nav>.btn{border-color:transparent;background:transparent}
-.nav .range{font-size:0.82rem;color:var(--text-muted);min-width:132px;text-align:center;padding:0 6px;white-space:nowrap}
+.nav .range{font-size:0.82rem;color:var(--text-muted);min-width:0;flex:1 1 132px;text-align:center;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#segGran{min-width:0;max-width:42%;flex:0 1 390px}
 .bar-left select.btn{background:var(--surface-2)}
 select.btn{padding-right:8px}
 label.chk{display:inline-flex;align-items:center;gap:6px;font-size:0.8rem;color:var(--text-muted);cursor:pointer}
@@ -53,10 +54,24 @@ label.chk{display:inline-flex;align-items:center;gap:6px;font-size:0.8rem;color:
 .toolbar-options .chk{padding:7px 8px;border-radius:6px;white-space:nowrap}
 .toolbar-options .chk:hover{background:var(--surface-2);color:var(--text)}
 .options-count{color:var(--primary);font-weight:700}
-@media (max-width:1100px){
-  .bar{grid-template-columns:auto 1fr;align-items:start}
-  .bar-time{grid-column:1/-1;grid-row:2}
-  .bar-right{justify-self:end}
+@media (max-width:1720px){
+  .bar{grid-template-columns:minmax(0,1fr) auto;align-items:start}
+  .bar-left{align-content:flex-start}
+  .bar-right{justify-self:end;justify-content:flex-end}
+  .bar-time{grid-column:1/-1;grid-row:2;width:100%}
+}
+@media (max-width:1180px){
+  .bar{grid-template-columns:minmax(0,1fr)}
+  .bar-left,.bar-right,.bar-time{grid-column:1;grid-row:auto;justify-self:stretch}
+  .bar-left,.bar-right{justify-content:flex-start}
+}
+@media (max-width:640px){
+  .bar{gap:8px;padding:8px 10px}
+  .bar-left,.bar-right{gap:7px}
+  .toolbar-field>span{display:none}
+  .nav{gap:1px}
+  .nav .range{font-size:.76rem}
+  #segGran{max-width:46%}
 }
 .alerts{padding:7px 14px;font-size:0.78rem;color:var(--text-muted);border-bottom:1px solid var(--border);display:flex;gap:16px;flex-wrap:wrap}
 .alerts .warn{color:var(--warn)} .alerts .over{color:var(--over)}
@@ -9549,7 +9564,15 @@ async function render() {
   if (!hasData) { wrap.innerHTML = '<div class="empty"><div class="ic">▦</div><div>Aucune charge datée à planifier</div><div style="font-size:.78rem">Renseignez la charge par personne + des dates sur les tâches.</div></div>'; renderAlerts(matrix, periods); return; }
 
   const starts = periodStarts(TaskFlowTimePeriods.shift(new Date(), S.granularity, S.offset), S.granularity, S.horizon);
-  let h = '<table class="grid"><thead><tr><th class="colres">Ressource</th>';
+  const periodWidth = {
+    week: 92,
+    month: 96,
+    quarter: 104,
+    semester: 116,
+    year: 108
+  }[S.granularity] || 100;
+  const tableMinWidth = 184 + 80 + periods.length * periodWidth;
+  let h = '<table class="grid" style="min-width:' + tableMinWidth + 'px"><thead><tr><th class="colres">Ressource</th>';
   periods.forEach((p, i) => { h += '<th class="' + (p === nowKey ? 'now' : '') + '"><div class="pk">' + plabel(p) + (p === nowKey ? ' •' : '') + '</div><div class="psub">' + subLabel(starts[i]) + '</div></th>'; });
   h += '<th class="sum">Σ fenêtre</th></tr></thead><tbody>';
   const canEditRes = S.groupBy === 'person';
