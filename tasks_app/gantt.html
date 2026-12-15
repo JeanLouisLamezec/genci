@@ -13526,8 +13526,14 @@ if (typeof globalThis !== 'undefined') {
             if (!e.target.closest('.filter-dropdown')) {
                 document.querySelectorAll('.filter-menu').forEach(m => m.classList.remove('open'));
             }
-            if (!e.target.closest('.multi-select')) {
+            const clickedMultiSelect = e.target.closest('.multi-select');
+            if (!clickedMultiSelect) {
                 document.querySelectorAll('.multi-select').forEach(s => s.classList.remove('open'));
+            } else if (e.target === clickedMultiSelect) {
+                // La zone vide à côté du bouton d'ajout appartient encore au
+                // conteneur multi-select. Elle doit se comporter comme un clic
+                // extérieur, sans refermer la liste lors d'un clic sur un nom.
+                clickedMultiSelect.classList.remove('open');
             }
             // Fermer les pickers de couleur d'équipe si clic extérieur
             if (!e.target.closest('.member-color-picker, .member-color-dot')) {
