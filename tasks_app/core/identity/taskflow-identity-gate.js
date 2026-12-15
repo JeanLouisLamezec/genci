@@ -62,6 +62,71 @@
         return 'Votre compte ne peut pas être associé pour le moment. Vérifiez votre profil Team avec un administrateur, puis réessayez.';
     }
 
+    function shortIdentityExplanation(actor, codes) {
+        var diagnosticCode = actor && actor.diagnosticCode;
+        if (diagnosticCode === 'ACCESS_TOKEN_UNAVAILABLE') {
+            return 'le compte Grist connecté n’a pas pu être lu';
+        }
+        if (diagnosticCode === 'TEAM_LOAD_FAILED') {
+            return 'les profils Team n’ont pas pu être chargés';
+        }
+        if (codes.indexOf('INVALID_CURRENT_USER_ID') !== -1) {
+            return 'Grist n’a pas transmis d’identifiant utilisateur exploitable';
+        }
+        if (codes.indexOf('MEMBER_INACTIVE') !== -1) {
+            return 'votre profil Team est inactif';
+        }
+        if (codes.indexOf('GRIST_USER_ID_DUPLICATED') !== -1) {
+            return 'plusieurs profils Team utilisent le même identifiant Grist';
+        }
+        if (codes.indexOf('TEAM_MEMBER_ALREADY_ASSOCIATED') !== -1) {
+            return 'le profil Team trouvé est déjà relié à un autre identifiant Grist';
+        }
+        if (codes.indexOf('TEAM_EMAIL_NOT_FOUND') !== -1) {
+            return 'aucun profil Team actif ne correspond à votre compte';
+        }
+        if (codes.indexOf('CURRENT_EMAIL_DUPLICATED') !== -1) {
+            return 'plusieurs profils Team correspondent à votre compte';
+        }
+        if (codes.indexOf('CURRENT_EMAIL_MISSING') !== -1) {
+            return 'l’adresse e-mail du compte Grist n’a pas pu être vérifiée automatiquement';
+        }
+        return 'l’association entre votre compte Grist et votre profil Team n’a pas pu être confirmée';
+    }
+
+    function describeIdentityIssue(actor) {
+        actor = actor || {};
+        var status = actor.status || 'IDENTITY_DATA_UNAVAILABLE';
+        var codes = (actor.conflictCodes || []).filter(Boolean);
+        var currentId = actor.gristUserId == null ? 'indisponible' : String(actor.gristUserId);
+        var teamId = actor.teamGristUserId == null ? null : String(actor.teamGristUserId);
+        var diagnosticCode = codes[0] || actor.identityProbeCode || actor.diagnosticCode || status;
+        var explanation = shortIdentityExplanation(actor, codes);
+        return {
+            status: status,
+            diagnosticCode: diagnosticCode,
+            currentGristUserId: currentId,
+            teamGristUserId: teamId,
+            conflictCodes: codes,
+            explanation: explanation,
+            message: unavailableMessage(actor),
+            toast: 'Vérification du compte Grist impossible : ' + explanation + '.'
+        };
+    }
+
+    function diagnosticHtml(actor) {
+        var diagnostic = describeIdentityIssue(actor);
+        var lines = [
+            'Situation : <strong>' + escapeHtml(diagnostic.explanation) + '</strong>',
+            'Identifiant du compte Grist détecté : <strong>' + escapeHtml(diagnostic.currentGristUserId) + '</strong>'
+        ];
+        if (diagnostic.teamGristUserId !== null) {
+            lines.push('Identifiant enregistré pour le profil Team : <strong>' + escapeHtml(diagnostic.teamGristUserId) + '</strong>');
+        }
+        lines.push('Référence à transmettre au support : <strong>' + escapeHtml(diagnostic.diagnosticCode) + '</strong>');
+        return '<div style="margin-top:14px;padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;font-size:.78rem;line-height:1.55;color:#334155">' + lines.join('<br>') + '</div>';
+    }
+
     function createIdentityGate(options) {
         options = options || {};
         var identityRuntime = options.identityRuntime ||
@@ -151,7 +216,7 @@
 
         function render(actor, errorMessage) {
             if (!actor || actor.status === 'IDENTITY_DATA_UNAVAILABLE') {
-                shell('Identité indisponible', escapeHtml(errorMessage || unavailableMessage(actor)), 'Réessayer', 'retry');
+                shell('Identité indisponible', escapeHtml(errorMessage || unavailableMessage(actor)) + diagnosticHtml(actor), 'Réessayer', 'retry');
             } else if (actor.identified) {
                 destroy();
                 return;
@@ -170,7 +235,7 @@
                 shell(
                     'Association impossible',
                     (errorMessage ? '<p style="color:#b91c1c;margin:0 0 10px">' + escapeHtml(errorMessage) + '</p>' : '') +
-                    '<p style="margin:0">' + escapeHtml(unavailableMessage(actor)) + '</p>',
+                    '<p style="margin:0">' + escapeHtml(unavailableMessage(actor)) + '</p>' + diagnosticHtml(actor),
                     busy ? 'Vérification…' : 'Réessayer',
                     'retry'
                 );
@@ -201,6 +266,7 @@
 
     return {
         GATE_ID: GATE_ID,
+        describeIdentityIssue: describeIdentityIssue,
         createIdentityGate: createIdentityGate
     };
 });

@@ -1094,6 +1094,7 @@
             memberId: null,
             currentUserMemberId: null,
             member: null,
+            teamGristUserId: null,
             isAdmin: false,
             associationCandidate: null,
             conflictCodes: [],
@@ -1128,6 +1129,7 @@
             result.memberId = normalizePositiveId(associatedMember.id);
             result.currentUserMemberId = result.memberId;
             result.member = associatedMember;
+            result.teamGristUserId = normalizePositiveId(associatedMember.gristUserId);
             if (!isActive(associatedMember)) {
                 result.status = IDENTITY_STATUS.MEMBER_INACTIVE;
                 result.conflictCodes.push('MEMBER_INACTIVE');
@@ -1166,10 +1168,18 @@
             result.member = candidate;
             result.memberId = normalizePositiveId(candidate.id);
             result.currentUserMemberId = result.memberId;
+            result.teamGristUserId = normalizePositiveId(candidate.gristUserId);
             result.conflictCodes.push('MEMBER_INACTIVE');
             return result;
         }
         if (!isUnassociated(candidate.gristUserId)) {
+            // Conserver le profil trouvé permet au diagnostic d'expliquer une
+            // divergence entre l'ID du compte courant et celui déjà enregistré.
+            // Aucune donnée n'est modifiée à ce stade.
+            result.member = candidate;
+            result.memberId = normalizePositiveId(candidate.id);
+            result.currentUserMemberId = result.memberId;
+            result.teamGristUserId = normalizePositiveId(candidate.gristUserId);
             result.status = IDENTITY_STATUS.ASSOCIATION_UNAVAILABLE;
             result.conflictCodes.push('TEAM_MEMBER_ALREADY_ASSOCIATED');
             return result;
@@ -1398,6 +1408,9 @@
                 availableClaims: Object.keys(payload)
             };
         } catch (error) {
+            if (error && !error.taskflowIdentityDiagnosticCode) {
+                error.taskflowIdentityDiagnosticCode = 'ACCESS_TOKEN_UNAVAILABLE';
+            }
             return { userId: null, email: null, error: error };
         }
     }
@@ -1414,6 +1427,7 @@
             isAdmin: false,
             associationCandidate: null,
             conflictCodes: ['IDENTITY_DATA_UNAVAILABLE'],
+            diagnosticCode: error && error.taskflowIdentityDiagnosticCode || 'IDENTITY_LOAD_FAILED',
             error: error || null
         };
     }
@@ -1427,7 +1441,15 @@
         async function load() {
             var currentUser = await getCurrentGristUser(grist);
             if (currentUser.error) throw currentUser.error;
-            var rawTeam = await grist.docApi.fetchTable('Team');
+            var rawTeam;
+            try {
+                rawTeam = await grist.docApi.fetchTable('Team');
+            } catch (error) {
+                if (error && !error.taskflowIdentityDiagnosticCode) {
+                    error.taskflowIdentityDiagnosticCode = 'TEAM_LOAD_FAILED';
+                }
+                throw error;
+            }
             var team = columnarToRows(rawTeam);
             var actor = requireIdentityDomain().resolveActorIdentity({
                 team: team,
@@ -1454,7 +1476,10 @@
                 console.info('[TaskFlow identity]', {
                     status: actor.status,
                     conflictCodes: actor.conflictCodes || [],
-                    hasGristUserId: !!currentUser.userId,
+                    diagnosticCode: actor.diagnosticCode || null,
+                    gristUserId: currentUser.userId || null,
+                    teamGristUserId: actor.teamGristUserId || null,
+                    teamMemberId: actor.memberId || null,
                     hasEmail: !!currentUser.email,
                     emailSource: currentUser.source || null,
                     availableClaims: currentUser.availableClaims || [],
@@ -1487,6 +1512,15 @@
                 } catch (error) {
                     state = { actor: unavailableActor(error), currentUser: null, team: [] };
                     valid = true;
+                    if (typeof console !== 'undefined' && console.info) {
+                        console.info('[TaskFlow identity]', {
+                            status: state.actor.status,
+                            conflictCodes: state.actor.conflictCodes,
+                            diagnosticCode: state.actor.diagnosticCode,
+                            gristUserId: null,
+                            errorName: error && error.name || 'Error'
+                        });
+                    }
                     if (typeof options.onError === 'function') options.onError(error);
                     if (typeof options.onIdentity === 'function') options.onIdentity(state.actor);
                     return state;
@@ -1703,6 +1737,71 @@
         return 'Votre compte ne peut pas être associé pour le moment. Vérifiez votre profil Team avec un administrateur, puis réessayez.';
     }
 
+    function shortIdentityExplanation(actor, codes) {
+        var diagnosticCode = actor && actor.diagnosticCode;
+        if (diagnosticCode === 'ACCESS_TOKEN_UNAVAILABLE') {
+            return 'le compte Grist connecté n’a pas pu être lu';
+        }
+        if (diagnosticCode === 'TEAM_LOAD_FAILED') {
+            return 'les profils Team n’ont pas pu être chargés';
+        }
+        if (codes.indexOf('INVALID_CURRENT_USER_ID') !== -1) {
+            return 'Grist n’a pas transmis d’identifiant utilisateur exploitable';
+        }
+        if (codes.indexOf('MEMBER_INACTIVE') !== -1) {
+            return 'votre profil Team est inactif';
+        }
+        if (codes.indexOf('GRIST_USER_ID_DUPLICATED') !== -1) {
+            return 'plusieurs profils Team utilisent le même identifiant Grist';
+        }
+        if (codes.indexOf('TEAM_MEMBER_ALREADY_ASSOCIATED') !== -1) {
+            return 'le profil Team trouvé est déjà relié à un autre identifiant Grist';
+        }
+        if (codes.indexOf('TEAM_EMAIL_NOT_FOUND') !== -1) {
+            return 'aucun profil Team actif ne correspond à votre compte';
+        }
+        if (codes.indexOf('CURRENT_EMAIL_DUPLICATED') !== -1) {
+            return 'plusieurs profils Team correspondent à votre compte';
+        }
+        if (codes.indexOf('CURRENT_EMAIL_MISSING') !== -1) {
+            return 'l’adresse e-mail du compte Grist n’a pas pu être vérifiée automatiquement';
+        }
+        return 'l’association entre votre compte Grist et votre profil Team n’a pas pu être confirmée';
+    }
+
+    function describeIdentityIssue(actor) {
+        actor = actor || {};
+        var status = actor.status || 'IDENTITY_DATA_UNAVAILABLE';
+        var codes = (actor.conflictCodes || []).filter(Boolean);
+        var currentId = actor.gristUserId == null ? 'indisponible' : String(actor.gristUserId);
+        var teamId = actor.teamGristUserId == null ? null : String(actor.teamGristUserId);
+        var diagnosticCode = codes[0] || actor.identityProbeCode || actor.diagnosticCode || status;
+        var explanation = shortIdentityExplanation(actor, codes);
+        return {
+            status: status,
+            diagnosticCode: diagnosticCode,
+            currentGristUserId: currentId,
+            teamGristUserId: teamId,
+            conflictCodes: codes,
+            explanation: explanation,
+            message: unavailableMessage(actor),
+            toast: 'Vérification du compte Grist impossible : ' + explanation + '.'
+        };
+    }
+
+    function diagnosticHtml(actor) {
+        var diagnostic = describeIdentityIssue(actor);
+        var lines = [
+            'Situation : <strong>' + escapeHtml(diagnostic.explanation) + '</strong>',
+            'Identifiant du compte Grist détecté : <strong>' + escapeHtml(diagnostic.currentGristUserId) + '</strong>'
+        ];
+        if (diagnostic.teamGristUserId !== null) {
+            lines.push('Identifiant enregistré pour le profil Team : <strong>' + escapeHtml(diagnostic.teamGristUserId) + '</strong>');
+        }
+        lines.push('Référence à transmettre au support : <strong>' + escapeHtml(diagnostic.diagnosticCode) + '</strong>');
+        return '<div style="margin-top:14px;padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;font-size:.78rem;line-height:1.55;color:#334155">' + lines.join('<br>') + '</div>';
+    }
+
     function createIdentityGate(options) {
         options = options || {};
         var identityRuntime = options.identityRuntime ||
@@ -1792,7 +1891,7 @@
 
         function render(actor, errorMessage) {
             if (!actor || actor.status === 'IDENTITY_DATA_UNAVAILABLE') {
-                shell('Identité indisponible', escapeHtml(errorMessage || unavailableMessage(actor)), 'Réessayer', 'retry');
+                shell('Identité indisponible', escapeHtml(errorMessage || unavailableMessage(actor)) + diagnosticHtml(actor), 'Réessayer', 'retry');
             } else if (actor.identified) {
                 destroy();
                 return;
@@ -1811,7 +1910,7 @@
                 shell(
                     'Association impossible',
                     (errorMessage ? '<p style="color:#b91c1c;margin:0 0 10px">' + escapeHtml(errorMessage) + '</p>' : '') +
-                    '<p style="margin:0">' + escapeHtml(unavailableMessage(actor)) + '</p>',
+                    '<p style="margin:0">' + escapeHtml(unavailableMessage(actor)) + '</p>' + diagnosticHtml(actor),
                     busy ? 'Vérification…' : 'Réessayer',
                     'retry'
                 );
@@ -1842,6 +1941,7 @@
 
     return {
         GATE_ID: GATE_ID,
+        describeIdentityIssue: describeIdentityIssue,
         createIdentityGate: createIdentityGate
     };
 });
@@ -13224,7 +13324,10 @@ if (typeof globalThis !== 'undefined') {
             permissionRuntime = await TF.createPermissionRuntime(grist, {
                 initialPermissionTables: ['Team', 'Tasks', 'Projects'],
                 onIdentity: (identity) => {
-                    if (!identity.identified) showToast('Identité non associée : modifications bloquées', 'error');
+                    if (!identity.identified) {
+                        const diagnostic = globalThis.TaskFlowIdentityGate && globalThis.TaskFlowIdentityGate.describeIdentityIssue;
+                        showToast(diagnostic ? diagnostic(identity).toast : 'Identité non associée : modifications bloquées', 'error');
+                    }
                 },
                 onError: (error) => console.error('[Gantt permissions] Initialisation impossible', error)
             });

@@ -148,6 +148,9 @@
                 availableClaims: Object.keys(payload)
             };
         } catch (error) {
+            if (error && !error.taskflowIdentityDiagnosticCode) {
+                error.taskflowIdentityDiagnosticCode = 'ACCESS_TOKEN_UNAVAILABLE';
+            }
             return { userId: null, email: null, error: error };
         }
     }
@@ -164,6 +167,7 @@
             isAdmin: false,
             associationCandidate: null,
             conflictCodes: ['IDENTITY_DATA_UNAVAILABLE'],
+            diagnosticCode: error && error.taskflowIdentityDiagnosticCode || 'IDENTITY_LOAD_FAILED',
             error: error || null
         };
     }
@@ -177,7 +181,15 @@
         async function load() {
             var currentUser = await getCurrentGristUser(grist);
             if (currentUser.error) throw currentUser.error;
-            var rawTeam = await grist.docApi.fetchTable('Team');
+            var rawTeam;
+            try {
+                rawTeam = await grist.docApi.fetchTable('Team');
+            } catch (error) {
+                if (error && !error.taskflowIdentityDiagnosticCode) {
+                    error.taskflowIdentityDiagnosticCode = 'TEAM_LOAD_FAILED';
+                }
+                throw error;
+            }
             var team = columnarToRows(rawTeam);
             var actor = requireIdentityDomain().resolveActorIdentity({
                 team: team,
@@ -204,7 +216,10 @@
                 console.info('[TaskFlow identity]', {
                     status: actor.status,
                     conflictCodes: actor.conflictCodes || [],
-                    hasGristUserId: !!currentUser.userId,
+                    diagnosticCode: actor.diagnosticCode || null,
+                    gristUserId: currentUser.userId || null,
+                    teamGristUserId: actor.teamGristUserId || null,
+                    teamMemberId: actor.memberId || null,
                     hasEmail: !!currentUser.email,
                     emailSource: currentUser.source || null,
                     availableClaims: currentUser.availableClaims || [],
@@ -237,6 +252,15 @@
                 } catch (error) {
                     state = { actor: unavailableActor(error), currentUser: null, team: [] };
                     valid = true;
+                    if (typeof console !== 'undefined' && console.info) {
+                        console.info('[TaskFlow identity]', {
+                            status: state.actor.status,
+                            conflictCodes: state.actor.conflictCodes,
+                            diagnosticCode: state.actor.diagnosticCode,
+                            gristUserId: null,
+                            errorName: error && error.name || 'Error'
+                        });
+                    }
                     if (typeof options.onError === 'function') options.onError(error);
                     if (typeof options.onIdentity === 'function') options.onIdentity(state.actor);
                     return state;

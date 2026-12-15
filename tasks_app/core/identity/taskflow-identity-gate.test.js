@@ -1,6 +1,6 @@
 'use strict';
 
-const { createIdentityGate } = require('./taskflow-identity-gate.js');
+const { createIdentityGate, describeIdentityIssue } = require('./taskflow-identity-gate.js');
 
 function flush() {
   return new Promise(resolve => setTimeout(resolve, 0));
@@ -91,5 +91,29 @@ describe('TaskFlowIdentityGate', () => {
     expect(document.body.textContent).not.toContain('Adresse e-mail Team');
     expect(document.querySelector('#taskflow-identity-email')).toBeNull();
     expect(document.querySelector('[data-tf-identity-action="retry"]')).not.toBeNull();
+  });
+
+  test('affiche un diagnostic sûr et comparable lorsqu’une association existante diverge', async () => {
+    const actor = {
+      identified: false,
+      status: 'ASSOCIATION_UNAVAILABLE',
+      gristUserId: 235608,
+      teamGristUserId: 235609,
+      conflictCodes: ['TEAM_MEMBER_ALREADY_ASSOCIATED']
+    };
+    const identityRuntime = { refresh: jest.fn(async () => ({ actor })), getActor: () => actor };
+    const gate = createIdentityGate({ identityRuntime, claimService: { claim: jest.fn() }, document });
+
+    await gate.start();
+
+    expect(describeIdentityIssue(actor)).toMatchObject({
+      diagnosticCode: 'TEAM_MEMBER_ALREADY_ASSOCIATED',
+      currentGristUserId: '235608',
+      teamGristUserId: '235609',
+      explanation: 'le profil Team trouvé est déjà relié à un autre identifiant Grist'
+    });
+    expect(document.body.textContent).toContain('Identifiant du compte Grist détecté : 235608');
+    expect(document.body.textContent).toContain('Identifiant enregistré pour le profil Team : 235609');
+    expect(document.body.textContent).toContain('Référence à transmettre au support : TEAM_MEMBER_ALREADY_ASSOCIATED');
   });
 });

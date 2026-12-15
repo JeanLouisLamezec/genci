@@ -80,6 +80,7 @@
             memberId: null,
             currentUserMemberId: null,
             member: null,
+            teamGristUserId: null,
             isAdmin: false,
             associationCandidate: null,
             conflictCodes: [],
@@ -114,6 +115,7 @@
             result.memberId = normalizePositiveId(associatedMember.id);
             result.currentUserMemberId = result.memberId;
             result.member = associatedMember;
+            result.teamGristUserId = normalizePositiveId(associatedMember.gristUserId);
             if (!isActive(associatedMember)) {
                 result.status = IDENTITY_STATUS.MEMBER_INACTIVE;
                 result.conflictCodes.push('MEMBER_INACTIVE');
@@ -152,10 +154,18 @@
             result.member = candidate;
             result.memberId = normalizePositiveId(candidate.id);
             result.currentUserMemberId = result.memberId;
+            result.teamGristUserId = normalizePositiveId(candidate.gristUserId);
             result.conflictCodes.push('MEMBER_INACTIVE');
             return result;
         }
         if (!isUnassociated(candidate.gristUserId)) {
+            // Conserver le profil trouvé permet au diagnostic d'expliquer une
+            // divergence entre l'ID du compte courant et celui déjà enregistré.
+            // Aucune donnée n'est modifiée à ce stade.
+            result.member = candidate;
+            result.memberId = normalizePositiveId(candidate.id);
+            result.currentUserMemberId = result.memberId;
+            result.teamGristUserId = normalizePositiveId(candidate.gristUserId);
             result.status = IDENTITY_STATUS.ASSOCIATION_UNAVAILABLE;
             result.conflictCodes.push('TEAM_MEMBER_ALREADY_ASSOCIATED');
             return result;
