@@ -11507,18 +11507,28 @@ if (typeof globalThis !== 'undefined') {
             const assigneesChips = data.assignees.map(id =>
                 '<span class="multi-select-chip">' + escapeHtml(getTeamMemberName(id)) + '<span class="remove" data-panel-action="remove-assignee" data-member-id="' + safeRecordId(id) + '">×</span></span>'
             ).join('');
-            const assigneesOptions = team.filter(m => m.actif !== false).map(m => {
-                const memberId = safeRecordId(m.id);
-                const swatches = COLOR_PRESETS.map(c => '<span class="color-swatch" style="background:' + c + '" data-panel-action="set-member-color" data-member-id="' + memberId + '" data-color="' + c + '"></span>').join('');
-                return '<div class="multi-select-option ' + (data.assignees.includes(m.id) ? 'selected' : '') + '" data-panel-action="toggle-assignee" data-member-id="' + memberId + '">' +
-                    '<div class="member-color-wrap">' +
-                        '<span class="member-color-dot" style="background:' + getTeamMemberColor(m.id) + '" title="Changer la couleur du membre" data-panel-action="toggle-member-color"></span>' +
-                        '<div class="member-color-picker">' + swatches + '</div>' +
-                    '</div>' +
-                    '<input type="checkbox" ' + (data.assignees.includes(m.id) ? 'checked' : '') + '>' +
-                    escapeHtml(m.nom) +
-                '</div>';
-            }).join('');
+            // L'ordre de création dans Team n'est pas un ordre d'usage : le
+            // sélecteur d'affectation reste stable et facile à parcourir A → Z.
+            const assigneesOptions = team
+                .filter(m => m.actif !== false)
+                .sort((a, b) => {
+                    const left = String(a?.nom || '').trim();
+                    const right = String(b?.nom || '').trim();
+                    return left.localeCompare(right, 'fr', { sensitivity: 'base', numeric: true }) ||
+                        String(a?.id || '').localeCompare(String(b?.id || ''), 'fr', { numeric: true });
+                })
+                .map(m => {
+                    const memberId = safeRecordId(m.id);
+                    const swatches = COLOR_PRESETS.map(c => '<span class="color-swatch" style="background:' + c + '" data-panel-action="set-member-color" data-member-id="' + memberId + '" data-color="' + c + '"></span>').join('');
+                    return '<div class="multi-select-option ' + (data.assignees.includes(m.id) ? 'selected' : '') + '" data-panel-action="toggle-assignee" data-member-id="' + memberId + '">' +
+                        '<div class="member-color-wrap">' +
+                            '<span class="member-color-dot" style="background:' + getTeamMemberColor(m.id) + '" title="Changer la couleur du membre" data-panel-action="toggle-member-color"></span>' +
+                            '<div class="member-color-picker">' + swatches + '</div>' +
+                        '</div>' +
+                        '<input type="checkbox" ' + (data.assignees.includes(m.id) ? 'checked' : '') + '>' +
+                        escapeHtml(m.nom) +
+                    '</div>';
+                }).join('');
 
             // #3 : charge par personne. Le stockage reste en heures ; l'unité
             // de saisie et d'affichage est celle configurée pour le document.

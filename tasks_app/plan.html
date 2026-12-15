@@ -54,12 +54,6 @@ label.chk{display:inline-flex;align-items:center;gap:6px;font-size:0.8rem;color:
 .toolbar-options .chk{padding:7px 8px;border-radius:6px;white-space:nowrap}
 .toolbar-options .chk:hover{background:var(--surface-2);color:var(--text)}
 .options-count{color:var(--primary);font-weight:700}
-@media (max-width:1720px){
-  .bar{grid-template-columns:minmax(0,1fr) auto;align-items:start}
-  .bar-left{align-content:flex-start}
-  .bar-right{justify-self:end;justify-content:flex-end}
-  .bar-time{grid-column:1/-1;grid-row:2;width:100%}
-}
 @media (max-width:1180px){
   .bar{grid-template-columns:minmax(0,1fr)}
   .bar-left,.bar-right,.bar-time{grid-column:1;grid-row:auto;justify-self:stretch}
