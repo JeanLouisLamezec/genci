@@ -12132,7 +12132,7 @@ if (typeof globalThis !== 'undefined') {
             const data = panelState.editData;
             const idx = data.assignees.indexOf(id);
             if (idx !== -1) {
-                removeAssignee(id);
+                removeAssignee(id, true);
                 return;
             }
             data.assignees.push(id);
@@ -12144,10 +12144,14 @@ if (typeof globalThis !== 'undefined') {
                 if (!panelState.isNew && gristReady) saveTaskToGrist();
             }
             renderPanel();
+            // renderPanel reconstruit le sélecteur : le rouvrir permet de
+            // cocher plusieurs personnes sans devoir cliquer sur « Assigner »
+            // entre chaque choix.
+            document.getElementById('assigneesSelect')?.classList.add('open');
             render();
         }
 
-        function removeAssignee(id) {
+        function removeAssignee(id, keepAssigneesSelectOpen) {
             const data = panelState.editData;
             const idx = data.assignees.indexOf(id);
             if (idx !== -1) {
@@ -12157,6 +12161,9 @@ if (typeof globalThis !== 'undefined') {
                 syncLocalTask();  // FIX
                 if (!panelState.isNew && gristReady) saveTaskToGrist();
                 renderPanel();
+                if (keepAssigneesSelectOpen) {
+                    document.getElementById('assigneesSelect')?.classList.add('open');
+                }
                 render();
             }
         }
