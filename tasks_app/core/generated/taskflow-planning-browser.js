@@ -5149,6 +5149,76 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     });
   }
 
+  function isPunctualAssignment(assignment) {
+    return assignment && (assignment.modeRepartition || 'uniforme') === 'ponctuel';
+  }
+
+  /**
+   * Retrouve les prévisions qui ne peuvent pas coexister avec une affectation
+   * ponctuelle. Une entrée sans affectation n'est rattachée que lorsqu'il n'y
+   * a qu'une seule affectation active possible pour la tâche et la date : en
+   * cas de doute, elle reste intacte.
+   *
+   * Cette fonction ne décide pas encore de supprimer une ligne. Les entrées
+   * réelles et celles portant une feuille sont écartées par le filtre de
+   * nettoyage afin de ne jamais altérer le CRA.
+   */
+  function resolvePunctualForecastEntries(timeEntries, assignments) {
+    var activeAssignments = (assignments || []).filter(function(assignment) {
+      return assignment && assignment.actif !== false && assignment.active !== false;
+    });
+    var punctualById = new Map();
+    activeAssignments.filter(isPunctualAssignment).forEach(function(assignment) {
+      punctualById.set(Number(assignment.id), assignment);
+    });
+
+    return (timeEntries || []).map(function(entry) {
+      if (!entry) return entry;
+      entry.punctualAssignmentId = null;
+      entry.punctualLegacyResolved = false;
+
+      var directAssignment = punctualById.get(Number(entry.assignmentId));
+      if (directAssignment) {
+        entry.punctualAssignmentId = Number(directAssignment.id);
+        return entry;
+      }
+
+      // Une ligne déjà rattachée à une autre affectation ne doit jamais être
+      // devinée à nouveau comme ponctuelle.
+      if (entry.assignmentId || !entry.taskId || !entry.date) return entry;
+
+      var candidates = activeAssignments.filter(function(assignment) {
+        if (!isPunctualAssignment(assignment) || Number(assignment.tache) !== Number(entry.taskId)) return false;
+        var start = gristDateToIso(assignment.dateDebut);
+        var end = gristDateToIso(assignment.dateFin);
+        return Boolean(start && end && start <= entry.date && entry.date <= end);
+      });
+
+      // La présence d'une affectation uniforme concurrente rend le lien
+      // ambigu : ne jamais supprimer une ligne legacy dans ce cas.
+      var allCandidates = activeAssignments.filter(function(assignment) {
+        if (Number(assignment.tache) !== Number(entry.taskId)) return false;
+        var start = gristDateToIso(assignment.dateDebut);
+        var end = gristDateToIso(assignment.dateFin);
+        return Boolean(start && end && start <= entry.date && entry.date <= end);
+      });
+      if (candidates.length === 1 && allCandidates.length === 1) {
+        entry.punctualAssignmentId = Number(candidates[0].id);
+        entry.punctualLegacyResolved = true;
+      }
+      return entry;
+    });
+  }
+
+  function findCleanablePunctualForecastEntries(timeEntries, assignments, todayIso) {
+    var cutoff = gristDateToIso(todayIso) || formatDateUTC(new Date());
+    return resolvePunctualForecastEntries(timeEntries, assignments).filter(function(entry) {
+      if (!entry || !entry.punctualAssignmentId || !entry.date || entry.date < cutoff) return false;
+      if (hasExplicitActual(entry) || entry.feuille) return false;
+      return Number(entry.plannedHours || 0) !== 0;
+    });
+  }
+
   /**
    * Rattache seulement en mémoire les anciennes prévisions créées avant la
    * colonne `affectation`, lorsque le rattachement est parfaitement certain.
@@ -5588,6 +5658,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
             assignmentId: entry.affectation || null,
             taskId: entry.tache || null,
             date: gristDateToIso(entry.date),
+            plannedHours: Number(entry.heuresPrevues) || 0,
             feuille: sheetId,
             sheetStatus: sheetId ? sheetsById.get(Number(sheetId)) || null : null,
             actualHours: actualHours,
@@ -5598,6 +5669,11 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         var legacyReconciliationCount = memberEntries.filter(function(entry) {
           return entry.legacyAssignmentResolved && entry.date && entry.date >= todayIso;
         }).length;
+        var punctualForecastCleanupCount = findCleanablePunctualForecastEntries(
+          memberEntries,
+          memberAssignments,
+          todayIso
+        ).length;
         return {
           memberId: memberId,
           available: true,
@@ -5605,7 +5681,10 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           fingerprint: fingerprint,
           state: state,
           legacyReconciliationCount: legacyReconciliationCount,
-          stale: activeAssignments && (!state || state.inputFingerprint !== fingerprint || legacyReconciliationCount > 0)
+          punctualForecastCleanupCount: punctualForecastCleanupCount,
+          needsPunctualForecastCleanup: punctualForecastCleanupCount > 0,
+          stale: (activeAssignments || punctualForecastCleanupCount > 0) &&
+            (!state || state.inputFingerprint !== fingerprint || legacyReconciliationCount > 0 || punctualForecastCleanupCount > 0)
         };
       });
     }
@@ -7425,6 +7504,65 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       
       return await replanMembers(memberIds, options);
     }
+
+    /**
+     * Supprime les prévisions matérialisées devenues incompatibles avec le
+     * mode `ponctuel`. Les charges ponctuelles sont rendues virtuellement par
+     * le Plan : conserver ces TimeEntries les compterait une seconde fois.
+     *
+     * Le nettoyage est volontairement étroit : jamais de réel, jamais de
+     * feuille, jamais de passé, jamais de rattachement legacy ambigu.
+     */
+    async function reconcilePunctualForecastEntries(memberId, options) {
+      options = options || {};
+      if (!memberId) {
+        return { success: false, code: 'MISSING_MEMBER_ID', message: 'memberId est requis' };
+      }
+
+      try {
+        var data = await loadMemberData(memberId);
+        var todayIso = gristDateToIso(options.todayIso) || determineHistoryCutoffDate(options);
+        var resolvedEntries = resolvePunctualForecastEntries(data.timeEntries, data.assignments);
+        var cleanableEntries = resolvedEntries.filter(function(entry) {
+          if (!entry || !entry.punctualAssignmentId || !entry.date || entry.date < todayIso) return false;
+          if (hasExplicitActual(entry) || entry.feuille) return false;
+          return Number(entry.plannedHours || 0) !== 0;
+        });
+        var protectedOrHistoricalCount = resolvedEntries.filter(function(entry) {
+          if (!entry || !entry.punctualAssignmentId) return false;
+          return !cleanableEntries.some(function(candidate) { return candidate.id === entry.id; });
+        }).length;
+        var actions = cleanableEntries.map(function(entry) {
+          return ['RemoveRecord', 'TimeEntries', entry.id];
+        });
+
+        var result = {
+          success: true,
+          memberId: Number(memberId),
+          todayIso: todayIso,
+          dryRun: options.dryRun === true,
+          actions: actions,
+          cleanedEntryIds: cleanableEntries.map(function(entry) { return entry.id; }),
+          cleanedAssignmentIds: Array.from(new Set(cleanableEntries.map(function(entry) {
+            return entry.punctualAssignmentId;
+          }))),
+          protectedOrHistoricalCount: protectedOrHistoricalCount
+        };
+        if (!options.dryRun && actions.length) {
+          await grist.docApi.applyUserActions(actions);
+        }
+        return result;
+      } catch (error) {
+        log('Erreur réconciliation ponctuelle: ' + error.message);
+        return {
+          success: false,
+          memberId: Number(memberId),
+          code: 'PUNCTUAL_FORECAST_RECONCILIATION_ERROR',
+          message: error.message,
+          canRetry: true
+        };
+      }
+    }
     
     /**
      * API PUBLIQUE LOT 2 : Replanifie un membre après un changement de disponibilité
@@ -7637,6 +7775,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       replanTask: replanTask,
       replanTasks: replanTasks,
       replanMemberAfterAvailabilityChange: replanMemberAfterAvailabilityChange,
+      reconcilePunctualForecastEntries: reconcilePunctualForecastEntries,
       loadMemberData: loadMemberData,
       loadPlanningSyncStatus: loadPlanningSyncStatus,
       createCapacityRegistry: createCapacityRegistry
@@ -7651,7 +7790,9 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       planningInputFingerprint: planningInputFingerprint,
       sortAssignments: sortAssignments,
       materializedAssignmentsOnly: materializedAssignmentsOnly,
-      resolveLegacyTimeEntries: resolveLegacyTimeEntries
+      resolveLegacyTimeEntries: resolveLegacyTimeEntries,
+      resolvePunctualForecastEntries: resolvePunctualForecastEntries,
+      findCleanablePunctualForecastEntries: findCleanablePunctualForecastEntries
     };
   }
   
@@ -7662,6 +7803,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     window.sortAssignments = sortAssignments;
     window.materializedAssignmentsOnly = materializedAssignmentsOnly;
     window.resolveLegacyTimeEntries = resolveLegacyTimeEntries;
+    window.resolvePunctualForecastEntries = resolvePunctualForecastEntries;
   }
   
   // Export Lot 2 : API publique pour replanification après changement de disponibilité
@@ -7669,6 +7811,10 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     window.replanMemberAfterAvailabilityChange = function(grist, memberId, affectedStartDate, affectedEndDate, options) {
       var orchestrator = createMemberPlanningOrchestrator(grist);
       return orchestrator.replanMemberAfterAvailabilityChange(memberId, affectedStartDate, affectedEndDate, options);
+    };
+    window.reconcilePunctualForecastEntries = function(grist, memberId, options) {
+      var orchestrator = createMemberPlanningOrchestrator(grist);
+      return orchestrator.reconcilePunctualForecastEntries(memberId, options);
     };
   }
 
@@ -8054,6 +8200,52 @@ if (typeof window !== 'undefined') window.TaskFlowAvailabilityReplan = api;
                 log('Traitement membre ' + memberId + ' (' + memberAssigns.length + ' affectations)');
 
                 try {
+                    // Le Plan projette les affectations ponctuelles à la
+                    // volée. Lorsqu'une affectation passe d'un mode uniforme
+                    // à ponctuel, les anciennes prévisions matérialisées
+                    // doivent disparaître avant tout nouveau calcul, sinon
+                    // elles s'ajoutent à la projection ponctuelle.
+                    var hasPunctualAssignment = memberAssigns.some(function(assignment) {
+                        return assignment.modeRepartition === 'ponctuel';
+                    });
+                    var punctualCleanup = null;
+                    if (hasPunctualAssignment && typeof orchestrator.reconcilePunctualForecastEntries === 'function') {
+                        punctualCleanup = await orchestrator.reconcilePunctualForecastEntries(memberId, {
+                            todayIso: todayIso || formatDateUTC(new Date())
+                        });
+                        if (!punctualCleanup || !punctualCleanup.success) {
+                            log('Nettoyage ponctuel échoué pour membre ' + memberId);
+                            results.push({
+                                memberId: memberId,
+                                status: 'failed',
+                                code: punctualCleanup && punctualCleanup.code || 'PUNCTUAL_FORECAST_RECONCILIATION_ERROR',
+                                diagnostics: []
+                            });
+                            failedMemberIds.push(memberId);
+                            continue;
+                        }
+                    }
+
+                    // Une synchronisation ne concernant que des affectations
+                    // ponctuelles n'a aucun TimeEntry prévisionnel à créer :
+                    // le nettoyage ciblé ci-dessus est toute l'opération.
+                    var hasMaterializedAssignment = memberAssigns.some(function(assignment) {
+                        return assignment.modeRepartition !== 'ponctuel';
+                    });
+                    if (!hasMaterializedAssignment) {
+                        var cleanupCount = punctualCleanup && punctualCleanup.cleanedEntryIds
+                            ? punctualCleanup.cleanedEntryIds.length
+                            : 0;
+                        results.push({
+                            memberId: memberId,
+                            status: cleanupCount ? 'committed' : 'already-conformant',
+                            code: cleanupCount ? 'PUNCTUAL_FORECAST_CLEANED' : 'ALREADY_CONFORMANT',
+                            actionCount: cleanupCount
+                        });
+                        if (cleanupCount) committedMemberIds.push(memberId);
+                        continue;
+                    }
+
                     // Déterminer la date de replanification
                     // Pour une modification, utiliser la date la plus proche parmi les affectations modifiées
                     var replanFromDate = null;

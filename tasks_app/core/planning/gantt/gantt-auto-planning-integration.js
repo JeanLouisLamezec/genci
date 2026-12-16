@@ -168,6 +168,52 @@
                 log('Traitement membre ' + memberId + ' (' + memberAssigns.length + ' affectations)');
 
                 try {
+                    // Le Plan projette les affectations ponctuelles à la
+                    // volée. Lorsqu'une affectation passe d'un mode uniforme
+                    // à ponctuel, les anciennes prévisions matérialisées
+                    // doivent disparaître avant tout nouveau calcul, sinon
+                    // elles s'ajoutent à la projection ponctuelle.
+                    var hasPunctualAssignment = memberAssigns.some(function(assignment) {
+                        return assignment.modeRepartition === 'ponctuel';
+                    });
+                    var punctualCleanup = null;
+                    if (hasPunctualAssignment && typeof orchestrator.reconcilePunctualForecastEntries === 'function') {
+                        punctualCleanup = await orchestrator.reconcilePunctualForecastEntries(memberId, {
+                            todayIso: todayIso || formatDateUTC(new Date())
+                        });
+                        if (!punctualCleanup || !punctualCleanup.success) {
+                            log('Nettoyage ponctuel échoué pour membre ' + memberId);
+                            results.push({
+                                memberId: memberId,
+                                status: 'failed',
+                                code: punctualCleanup && punctualCleanup.code || 'PUNCTUAL_FORECAST_RECONCILIATION_ERROR',
+                                diagnostics: []
+                            });
+                            failedMemberIds.push(memberId);
+                            continue;
+                        }
+                    }
+
+                    // Une synchronisation ne concernant que des affectations
+                    // ponctuelles n'a aucun TimeEntry prévisionnel à créer :
+                    // le nettoyage ciblé ci-dessus est toute l'opération.
+                    var hasMaterializedAssignment = memberAssigns.some(function(assignment) {
+                        return assignment.modeRepartition !== 'ponctuel';
+                    });
+                    if (!hasMaterializedAssignment) {
+                        var cleanupCount = punctualCleanup && punctualCleanup.cleanedEntryIds
+                            ? punctualCleanup.cleanedEntryIds.length
+                            : 0;
+                        results.push({
+                            memberId: memberId,
+                            status: cleanupCount ? 'committed' : 'already-conformant',
+                            code: cleanupCount ? 'PUNCTUAL_FORECAST_CLEANED' : 'ALREADY_CONFORMANT',
+                            actionCount: cleanupCount
+                        });
+                        if (cleanupCount) committedMemberIds.push(memberId);
+                        continue;
+                    }
+
                     // Déterminer la date de replanification
                     // Pour une modification, utiliser la date la plus proche parmi les affectations modifiées
                     var replanFromDate = null;

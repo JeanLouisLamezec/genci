@@ -810,13 +810,16 @@
                     
                     // 4. Planification automatique (après la synchronisation réussie)
                     var planningResult = null;
-                    var materializedAssignments = assignmentsRequiringMaterializedPlanning(activeAssignments);
-                    if (autoPlanningIntegration && materializedAssignments.length > 0) {
+                    // Les affectations ponctuelles doivent elles aussi passer
+                    // dans l'intégration : elle supprime les éventuelles
+                    // prévisions héritées avant de laisser le Plan les
+                    // projeter virtuellement.
+                    if (autoPlanningIntegration && activeAssignments.length > 0) {
                         try {
                             log('Déclenchement planification automatique pour tâche ' + taskId);
                             planningResult = await autoPlanningIntegration.autoPlanMembersAfterTaskSync({
                                 taskId: taskId,
-                                assignments: materializedAssignments,
+                                assignments: activeAssignments,
                                 operation: 'create'
                             });
                             
@@ -839,8 +842,6 @@
                             };
                             // Ne pas faire échouer la création de tâche
                         }
-                    } else if (activeAssignments.length > 0 && materializedAssignments.length === 0) {
-                        log('Planification matérielle ignorée : affectations ponctuelles projetées virtuellement');
                     }
                     
                     var finalResult = {
@@ -998,13 +999,12 @@
                         
                         // Planification automatique
                         var planningResult = null;
-                        var materializedAssignments = assignmentsRequiringMaterializedPlanning(activeAssignments);
-                        if (autoPlanningIntegration && materializedAssignments.length > 0) {
+                        if (autoPlanningIntegration && activeAssignments.length > 0) {
                             try {
                                 log('Déclenchement planification automatique pour tâche ' + taskId);
                                 planningResult = await autoPlanningIntegration.autoPlanMembersAfterTaskSync({
                                     taskId: taskId,
-                                    assignments: materializedAssignments,
+                                    assignments: activeAssignments,
                                     operation: 'update'
                                 });
                                 
@@ -1038,12 +1038,11 @@
                                 var assignmentsForPlanning = await assignmentService.loadAssignmentsForTask(taskId);
                                 var activeAssignments = assignmentsForPlanning.filter(function(a) { return a.actif !== false; });
                                 
-                                var materializedAssignments = assignmentsRequiringMaterializedPlanning(activeAssignments);
-                                if (materializedAssignments.length > 0) {
+                                if (activeAssignments.length > 0) {
                                     log('Déclenchement planification automatique (dates) pour tâche ' + taskId);
                                     var planningResult = await autoPlanningIntegration.autoPlanMembersAfterTaskSync({
                                         taskId: taskId,
-                                        assignments: materializedAssignments,
+                                        assignments: activeAssignments,
                                         operation: 'update'
                                     });
                                     
@@ -1719,12 +1718,11 @@
                     var assignments = await assignmentService.loadAssignmentsForTask(taskId);
                     var activeAssignments = assignments.filter(function(a) { return a.actif !== false; });
                     
-                    var materializedAssignments = assignmentsRequiringMaterializedPlanning(activeAssignments);
-                    if (materializedAssignments.length > 0) {
+                    if (activeAssignments.length > 0) {
                         log('Déclenchement planification automatique après modification des dates');
                         result.planningResult = await autoPlanningIntegration.autoPlanMembersAfterTaskSync({
                             taskId: taskId,
-                            assignments: materializedAssignments,
+                            assignments: activeAssignments,
                             operation: 'update'
                         });
                         log('Planification automatique terminée : ' + JSON.stringify(result.planningResult.summary));

@@ -9347,22 +9347,36 @@ async function synchronizeVisiblePlanning() {
     const orchestrator = planning.createMemberPlanningOrchestrator(grist, { logEnabled: true });
     const todayIso = new Date().toISOString().slice(0, 10);
     const statuses = await orchestrator.loadPlanningSyncStatus(memberIds, { todayIso });
-    const staleMemberIds = statuses
-      .filter(status => status.available && status.hasActiveAssignments && status.stale)
-      .map(status => status.memberId);
-    if (!staleMemberIds.length) return;
+    const staleStatuses = statuses.filter(status => status.available && status.stale &&
+      (status.hasActiveAssignments || status.needsPunctualForecastCleanup));
+    if (!staleStatuses.length) return;
 
     if (window.TaskFlowNotifications) {
       window.TaskFlowNotifications.notify(
-        'Recalcul de la charge en cours pour prendre en compte des modifications de congés ou d’absence.',
+        'Synchronisation du plan en cours : disponibilités et mode des affectations.',
         'info',
         { duration: 10000 }
       );
     } else {
-      toast('Recalcul de la charge en cours pour prendre en compte des modifications de congés ou d’absence.');
+      toast('Synchronisation du plan en cours : disponibilités et mode des affectations.');
     }
 
-    for (const memberId of staleMemberIds) {
+    for (const status of staleStatuses) {
+      const memberId = status.memberId;
+      // Une affectation ponctuelle ne doit jamais conserver de prévision
+      // matérialisée. Cette opération est ciblée, idempotente et préserve le
+      // réel ainsi que les feuilles protégées.
+      if (status.needsPunctualForecastCleanup) {
+        const cleanup = await orchestrator.reconcilePunctualForecastEntries(memberId, {
+          dryRun: false,
+          todayIso
+        });
+        if (!cleanup || !cleanup.success) {
+          console.warn('[Plan] Nettoyage des prévisions ponctuelles incomplet pour le membre', memberId, cleanup);
+          continue;
+        }
+      }
+      if (!status.hasActiveAssignments) continue;
       const result = await orchestrator.replanMemberAfterAvailabilityChange(
         memberId,
         todayIso,

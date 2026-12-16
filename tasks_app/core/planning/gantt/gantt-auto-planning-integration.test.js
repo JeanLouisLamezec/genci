@@ -118,6 +118,39 @@
 
             expect(capturedOptions.targetAssignmentIds).toEqual([16]);
         });
+
+        it('réconcilie une affectation uniquement ponctuelle sans lancer de prévisualisation matérialisée', async function() {
+            var cleanupCalls = [];
+            var planningApi = {
+                createMemberPlanningOrchestrator: function() {
+                    return {
+                        reconcilePunctualForecastEntries: function(memberId, options) {
+                            cleanupCalls.push({ memberId: memberId, options: options });
+                            return Promise.resolve({ success: true, cleanedEntryIds: [41, 42] });
+                        },
+                        previewMember: function() {
+                            throw new Error('previewMember ne doit pas être appelé pour une affectation ponctuelle');
+                        }
+                    };
+                }
+            };
+            var integration = createGanttAutoPlanningIntegration({ docApi: {} }, {
+                planningApi: planningApi,
+                todayIso: '2027-02-01'
+            });
+            var result = await integration.autoPlanMembersAfterTaskSync({
+                taskId: 20,
+                assignments: [{
+                    id: 7, tache: 20, membre: 1, actif: true,
+                    dateDebut: '2027-02-01', dateFin: '2027-02-28', modeRepartition: 'ponctuel'
+                }],
+                operation: 'update'
+            });
+
+            expect(cleanupCalls.length).toBe(1);
+            expect(result.success).toBe(true);
+            expect(result.summary.committed).toBe(1);
+        });
     });
 
     describe('Scénario 1 — Nouvelle tâche nominale', function() {

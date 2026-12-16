@@ -32,6 +32,9 @@
   var resolveLegacyTimeEntries = typeof module !== 'undefined' && module.exports
     ? require('./member-planning-orchestrator.js').resolveLegacyTimeEntries
     : null;
+  var findCleanablePunctualForecastEntries = typeof module !== 'undefined' && module.exports
+    ? require('./member-planning-orchestrator.js').findCleanablePunctualForecastEntries
+    : null;
   
   if (!createMemberPlanningOrchestrator) {
     throw new Error('createMemberPlanningOrchestrator is not defined in global scope');
@@ -55,6 +58,7 @@
       expect(orchestrator.replanTask).toBeDefined();
       expect(orchestrator.replanTasks).toBeDefined();
       expect(orchestrator.loadPlanningSyncStatus).toBeDefined();
+      expect(orchestrator.reconcilePunctualForecastEntries).toBeDefined();
     });
     
     it('PreviewMember retourne un résultat structuré', async function() {
@@ -141,6 +145,60 @@
         { id: 10, tache: 20, dateDebut: '2027-02-01', dateFin: '2027-02-28', actif: true }
       ]);
       expect(entries[3].legacyAssignmentResolved).toBe(false);
+    });
+
+    it('identifie uniquement les prévisions futures incompatibles avec le mode ponctuel', function() {
+      var entries = [
+        { id: 1, assignmentId: 7, taskId: 20, date: '2027-02-08', plannedHours: 7, actualHours: null, feuille: null },
+        { id: 2, assignmentId: 7, taskId: 20, date: '2027-02-09', plannedHours: 7, actualHours: 0, feuille: null },
+        { id: 3, assignmentId: 7, taskId: 20, date: '2027-02-10', plannedHours: 7, actualHours: null, feuille: 4 },
+        { id: 4, assignmentId: 7, taskId: 20, date: '2027-01-31', plannedHours: 7, actualHours: null, feuille: null },
+        { id: 5, taskId: 21, date: '2027-02-08', plannedHours: 7, actualHours: null, feuille: null },
+        { id: 6, taskId: 22, date: '2027-02-08', plannedHours: 7, actualHours: null, feuille: null }
+      ];
+      var assignments = [
+        { id: 7, tache: 20, dateDebut: '2027-02-01', dateFin: '2027-02-28', actif: true, modeRepartition: 'ponctuel' },
+        { id: 8, tache: 21, dateDebut: '2027-02-01', dateFin: '2027-02-28', actif: true, modeRepartition: 'ponctuel' },
+        { id: 9, tache: 22, dateDebut: '2027-02-01', dateFin: '2027-02-28', actif: true, modeRepartition: 'ponctuel' },
+        { id: 10, tache: 22, dateDebut: '2027-02-01', dateFin: '2027-02-28', actif: true, modeRepartition: 'uniforme' }
+      ];
+
+      var cleanable = findCleanablePunctualForecastEntries(entries, assignments, '2027-02-01');
+      expect(cleanable.map(function(entry) { return entry.id; })).toEqual([1, 5]);
+    });
+
+    it('signale une prévision ponctuelle matérialisée même si l’empreinte est à jour', async function() {
+      var assignments = {
+        id: [7], membre: [1], tache: [20], heuresAllouees: [14],
+        dateDebut: ['2027-02-01'], dateFin: ['2027-02-28'],
+        modeRepartition: ['ponctuel'], actif: [true]
+      };
+      var fingerprint = planningInputFingerprint(1, [{
+        id: 7, membre: 1, tache: 20, heuresAllouees: 14,
+        dateDebut: '2027-02-01', dateFin: '2027-02-28', modeRepartition: 'ponctuel', actif: true
+      }], []);
+      var mockGrist = { docApi: {
+        fetchTable: function(table) {
+          var data = {
+            TaskAssignments: assignments,
+            MemberDailyCapacities: { id: [] },
+            MemberPlanningState: { id: [1], membre: [1], inputFingerprint: [fingerprint], status: ['idle'] },
+            TimeEntries: {
+              id: [4], membre: [1], tache: [20], affectation: [7], date: ['2027-02-08'],
+              heuresPrevues: [7], heures: [null], feuille: [null]
+            },
+            Feuilles: { id: [] }
+          };
+          return Promise.resolve(data[table] || { id: [] });
+        },
+        applyUserActions: function() { return Promise.resolve({}); }
+      }};
+      var status = (await createMemberPlanningOrchestrator(mockGrist)
+        .loadPlanningSyncStatus([1], { todayIso: '2027-02-01' }))[0];
+
+      expect(status.hasActiveAssignments).toBe(false);
+      expect(status.punctualForecastCleanupCount).toBe(1);
+      expect(status.stale).toBe(true);
     });
 
     it('déclenche un seul recalcul pour une prévision legacy résoluble', async function() {
