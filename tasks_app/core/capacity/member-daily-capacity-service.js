@@ -166,6 +166,23 @@ function normalizeAvailabilityDateRange(availability) {
   };
 }
 
+// Les jours fériés sont un calendrier collectif : une seule ligne par date,
+// jamais une indisponibilité dupliquée pour chaque membre. Ce helper tolère
+// les données partielles pendant la migration et ignore les lignes inactives.
+function buildHolidayLabelsByDate(holidays) {
+  const labelsByDate = new Map();
+  for (const holiday of holidays || []) {
+    if (!holiday || holiday.actif === false || holiday.actif === 0 || holiday.actif === '0' || holiday.actif === 'false') continue;
+    const date = normalizeCivilDate(holiday.date);
+    if (!date) continue;
+    const label = String(holiday.libelle || holiday.label || 'Jour férié').trim() || 'Jour férié';
+    const labels = labelsByDate.get(date) || [];
+    if (!labels.includes(label)) labels.push(label);
+    labelsByDate.set(date, labels);
+  }
+  return labelsByDate;
+}
+
 // ============================================================================
 // VALIDATION
 // ============================================================================
@@ -307,6 +324,7 @@ function buildDesiredMemberDailyCapacities(input) {
     memberId,
     weeklyCapacity,
     availabilities = [],
+    holidays = [],
     startDate,
     endDate,
     defaultWeeklyCapacity = DEFAULT_WEEKLY_CAPACITY,
@@ -345,6 +363,7 @@ function buildDesiredMemberDailyCapacities(input) {
   
   // Traiter les disponibilités - construire un map par date
   const availabilityMap = new Map();
+  const holidayLabelsByDate = buildHolidayLabelsByDate(holidays);
   
   for (const avail of availabilities) {
     // Le service accepte directement les faits SIRH journaliers et les
@@ -398,12 +417,13 @@ function buildDesiredMemberDailyCapacities(input) {
     let disponibiliteRatio = 1;
     let capaciteDisponible = 0;
     let absenceHeures = 0;
+    const holidayLabels = holidayLabelsByDate.get(dateStr);
     
     if (!isWeekend) {
       capaciteTheorique = dailyBaseCapacity;
       
       // Appliquer le ratio de disponibilité
-      const dispoRatio = availabilityMap.get(dateStr);
+      const dispoRatio = holidayLabels && holidayLabels.length ? 0 : availabilityMap.get(dateStr);
       
       if (dispoRatio !== undefined) {
         disponibiliteRatio = dispoRatio;
@@ -427,7 +447,7 @@ function buildDesiredMemberDailyCapacities(input) {
       absenceHeures,
       source,
       revision,
-      commentaire: null
+      commentaire: holidayLabels && holidayLabels.length ? 'Jour férié : ' + holidayLabels.join(' / ') : null
     });
     
     currentDate = addDaysUTC(currentDate, 1);
@@ -662,6 +682,7 @@ async function ensureMemberDailyCapacities(grist, memberId, startDate, endDate, 
   const {
     weeklyCapacity,
     availabilities = [],
+    holidays = [],
     defaultWeeklyCapacity = DEFAULT_WEEKLY_CAPACITY,
     source = 'calcul',
     dryRun = false,
@@ -694,6 +715,7 @@ async function ensureMemberDailyCapacities(grist, memberId, startDate, endDate, 
     memberId,
     weeklyCapacity,
     availabilities,
+    holidays,
     startDate,
     endDate,
     defaultWeeklyCapacity,

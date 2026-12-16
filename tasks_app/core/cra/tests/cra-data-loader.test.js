@@ -210,6 +210,7 @@ describe('CRA Data Loader', () => {
         projects: { id: [1], nom: ['Project 1'], Code_Analytique: ['GENCI-42'] },
         timeEntries: { id: [1], membre: [1], tache: [1], date: [1705276800], heures: [2], heuresPrevues: [3], affectation: [1], capaciteTheorique: [7], capaciteDisponible: [7], capaciteJour: [1], feuille: [1], revisionPlan: [1], imputation: [''], description: [''] },
         feuilles: { id: [1], membre: [1], semaine: [1705276800], statut: ['brouillon'] },
+        holidays: { id: [1, 2], date: [1705276800, 1705363200], libelle: ['Jour de l’an', 'Jour inactif'], actif: [true, false] },
         assignments: { id: [1], tache: [1], membre: [1], actif: [true] },
         dailyCapacities: { id: [1], membre: [1], date: [1705276800], capaciteTheorique: [7], capaciteDisponible: [7], revision: [1] },
         currentUser: { userId: 100 }
@@ -222,6 +223,7 @@ describe('CRA Data Loader', () => {
       expect(result.me).toBe(1);
       expect(result.meName).toBe('Alice');
       expect(result.entries).toHaveLength(1);
+      expect(result.holidays).toEqual([{ id: 1, date: 1705276800, libelle: 'Jour de l’an', actif: true }]);
       expect(result.projects[0].Code_Analytique).toBe('GENCI-42');
       expect(result.gOk).toBe(true);
     });

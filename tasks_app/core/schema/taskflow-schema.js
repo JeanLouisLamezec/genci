@@ -37,18 +37,18 @@
     }
 
     // Version courante du schéma
-    var SCHEMA_VERSION = 14;
+    var SCHEMA_VERSION = 15;
 
-    // Projection quotidienne v14. Les indisponibilités réelles restent la
+    // Projection quotidienne v15. Les indisponibilités réelles restent la
     // source prioritaire. Les indisponibilités prévisionnelles ne sont prises
     // en compte qu'en repli, pour conserver la valeur réellement connue quand
     // les deux sources se recouvrent.
     var MEMBER_DAILY_CAPACITY_FORMULAS = {
         capaciteTheorique: 'settings = TaskFlowSettings.lookupOne()\ndefaultWeekly = (settings.heuresParJour * 5) if settings and settings.heuresParJour is not None else 35\nweekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else defaultWeekly\nweekly / 5 if $date and $date.weekday() < 5 else 0',
-        disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionActive = bool($date) and any(p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin for p in previsions)\nmin(ratios) if ratios else (1 if facts else (0 if previsionActive else 1))',
+        disponibiliteRatio: 'feries = JoursFeries.lookupRecords(date=$date, actif=True)\nfacteursFeries = [0 for ferie in feries]\nfacts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionActive = bool($date) and any(p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin for p in previsions)\nmin(facteursFeries + ratios) if facteursFeries or ratios else (0 if previsionActive else 1)',
         capaciteDisponible: 'round(($capaciteTheorique or 0) * ($disponibiliteRatio if $disponibiliteRatio is not None else 1), 2)',
         absenceHeures: 'round(max(0, ($capaciteTheorique or 0) - ($capaciteDisponible or 0)), 2)',
-        motifIndisponibilite: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionTypes = ["Prévision : " + (p.type or "Indisponibilité") for p in previsions if $date and p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin]\n", ".join(sorted(set(fact.type for fact in facts if fact.type))) if facts else ", ".join(sorted(set(previsionTypes)))'
+        motifIndisponibilite: 'feries = JoursFeries.lookupRecords(date=$date, actif=True)\nferieLabels = ["Jour férié : " + (ferie.libelle or "Jour férié") for ferie in feries]\nfacts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionTypes = ["Prévision : " + (p.type or "Indisponibilité") for p in previsions if $date and p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin]\n", ".join(sorted(set(ferieLabels + [fact.type for fact in facts if fact.type] + previsionTypes)))'
     };
 
     // Ordre de création des tables (important pour les dépendances)
@@ -65,6 +65,7 @@
         'KanbanSteps',
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
+        'JoursFeries',
         'MemberCapacityCoverage',
         'MemberDailyCapacities',
         'MemberPlanningState',
@@ -299,6 +300,22 @@
                 { id: 'dateDebut',    opts: dataColumn('Date') },
                 { id: 'dateFin',      opts: dataColumn('Date') },
                 { id: 'type',         opts: dataColumn('Choice') }
+            ]
+        },
+
+        // =========================================================================
+        // JoursFeries — Calendrier collectif, sans duplication par membre
+        // =========================================================================
+        JoursFeries: {
+            label: 'Jours fériés',
+            columns: [
+                { id: 'date',             opts: dataColumn('Date') },
+                { id: 'libelle',          opts: dataColumn('Text') },
+                { id: 'actif',            opts: dataColumn('Bool') },
+                { id: 'origine',          opts: dataColumn('Choice') },
+                { id: 'integration',      opts: dataColumn('Text') },
+                { id: 'externalKey',      opts: dataColumn('Text') },
+                { id: 'sourceUpdatedAt',  opts: dataColumn('DateTime') }
             ]
         },
 

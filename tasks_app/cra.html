@@ -10,8 +10,8 @@
 <script src="core/cra/ui/cra-person-filter.js?v=20260830-filter-v2"></script>
 <script src="core/cra/ui/cra-filter-adapter.js?v=20261006-no-milestones"></script>
 <script src="core/cra/controller/cra-time-entry-controller.js?v=20261130-daily-time-limit-v3"></script>
-<script src="core/cra/loader/cra-data-loader.js?v=20261127-time-settings-v13"></script>
-<script src="core/generated/taskflow-planning-browser.js?v=20261208-daily-availability-v16"></script>
+<script src="core/cra/loader/cra-data-loader.js?v=20261215-shared-holidays-v14"></script>
+<script src="core/generated/taskflow-planning-browser.js?v=20261215-shared-holidays-v17"></script>
 
 <script src="core/vendor/temporal-polyfill.js?v=20261015-temporal-v1"></script>
 <script>window.Temporal = window.Temporal || (window.temporal && window.temporal.Temporal);</script>
@@ -1619,6 +1619,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
         'TaskAssignments',
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
+        'JoursFeries',
         'MemberDailyCapacities',
         'MemberCapacityCoverage',
         'MemberPlanningState',
@@ -1636,6 +1637,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
     var OPTIONAL_PERMISSION_DATA_TABLES = [
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
+        'JoursFeries',
         'MemberDailyCapacities',
         'MemberCapacityCoverage',
         'MemberPlanningState',
@@ -1760,6 +1762,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
                 UserFilters: (data.UserFilters || data.userFilters || []).slice(),
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
                 IndisponibilitesPrevisionnelles: (data.IndisponibilitesPrevisionnelles || data.indisponibilitesPrevisionnelles || []).slice(),
+                JoursFeries: (data.JoursFeries || data.joursFeries || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
                 MemberCapacityCoverage: (data.MemberCapacityCoverage || data.memberCapacityCoverage || []).slice(),
                 MemberPlanningState: (data.MemberPlanningState || data.memberPlanningState || []).slice(),
@@ -1807,6 +1810,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
                 UserFilters: indexById(snapshot.tables.UserFilters),
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
                 IndisponibilitesPrevisionnelles: indexById(snapshot.tables.IndisponibilitesPrevisionnelles),
+                JoursFeries: indexById(snapshot.tables.JoursFeries),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
                 MemberCapacityCoverage: indexById(snapshot.tables.MemberCapacityCoverage),
                 MemberPlanningState: indexById(snapshot.tables.MemberPlanningState),
@@ -2515,7 +2519,7 @@ tfoot td.left { text-align: left; color: var(--text-muted); font-weight: 600; }
         var current = mutation.current;
         var proposed = mutation.proposed || {};
 
-        if (table === 'Team' || table === 'Entites' || table === 'Programmes' || table === 'KanbanSteps' ||
+        if (table === 'Team' || table === 'Entites' || table === 'Programmes' || table === 'KanbanSteps' || table === 'JoursFeries' ||
             table === 'TaskFlowSettings' || table === 'CRAExportSettings' || table === 'TaskFlow_Meta' || table === 'Competences') {
             return actorIsAdmin(snapshot)
                 ? allow('ADMIN')
@@ -4067,18 +4071,18 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // Version courante du schéma
-    var SCHEMA_VERSION = 14;
+    var SCHEMA_VERSION = 15;
 
-    // Projection quotidienne v14. Les indisponibilités réelles restent la
+    // Projection quotidienne v15. Les indisponibilités réelles restent la
     // source prioritaire. Les indisponibilités prévisionnelles ne sont prises
     // en compte qu'en repli, pour conserver la valeur réellement connue quand
     // les deux sources se recouvrent.
     var MEMBER_DAILY_CAPACITY_FORMULAS = {
         capaciteTheorique: 'settings = TaskFlowSettings.lookupOne()\ndefaultWeekly = (settings.heuresParJour * 5) if settings and settings.heuresParJour is not None else 35\nweekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else defaultWeekly\nweekly / 5 if $date and $date.weekday() < 5 else 0',
-        disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionActive = bool($date) and any(p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin for p in previsions)\nmin(ratios) if ratios else (1 if facts else (0 if previsionActive else 1))',
+        disponibiliteRatio: 'feries = JoursFeries.lookupRecords(date=$date, actif=True)\nfacteursFeries = [0 for ferie in feries]\nfacts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionActive = bool($date) and any(p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin for p in previsions)\nmin(facteursFeries + ratios) if facteursFeries or ratios else (0 if previsionActive else 1)',
         capaciteDisponible: 'round(($capaciteTheorique or 0) * ($disponibiliteRatio if $disponibiliteRatio is not None else 1), 2)',
         absenceHeures: 'round(max(0, ($capaciteTheorique or 0) - ($capaciteDisponible or 0)), 2)',
-        motifIndisponibilite: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionTypes = ["Prévision : " + (p.type or "Indisponibilité") for p in previsions if $date and p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin]\n", ".join(sorted(set(fact.type for fact in facts if fact.type))) if facts else ", ".join(sorted(set(previsionTypes)))'
+        motifIndisponibilite: 'feries = JoursFeries.lookupRecords(date=$date, actif=True)\nferieLabels = ["Jour férié : " + (ferie.libelle or "Jour férié") for ferie in feries]\nfacts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionTypes = ["Prévision : " + (p.type or "Indisponibilité") for p in previsions if $date and p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin]\n", ".join(sorted(set(ferieLabels + [fact.type for fact in facts if fact.type] + previsionTypes)))'
     };
 
     // Ordre de création des tables (important pour les dépendances)
@@ -4095,6 +4099,7 @@ if (typeof globalThis !== 'undefined') {
         'KanbanSteps',
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
+        'JoursFeries',
         'MemberCapacityCoverage',
         'MemberDailyCapacities',
         'MemberPlanningState',
@@ -4329,6 +4334,22 @@ if (typeof globalThis !== 'undefined') {
                 { id: 'dateDebut',    opts: dataColumn('Date') },
                 { id: 'dateFin',      opts: dataColumn('Date') },
                 { id: 'type',         opts: dataColumn('Choice') }
+            ]
+        },
+
+        // =========================================================================
+        // JoursFeries — Calendrier collectif, sans duplication par membre
+        // =========================================================================
+        JoursFeries: {
+            label: 'Jours fériés',
+            columns: [
+                { id: 'date',             opts: dataColumn('Date') },
+                { id: 'libelle',          opts: dataColumn('Text') },
+                { id: 'actif',            opts: dataColumn('Bool') },
+                { id: 'origine',          opts: dataColumn('Choice') },
+                { id: 'integration',      opts: dataColumn('Text') },
+                { id: 'externalKey',      opts: dataColumn('Text') },
+                { id: 'sourceUpdatedAt',  opts: dataColumn('DateTime') }
             ]
         },
 
@@ -6881,6 +6902,99 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // ========================================================================
+    // MIGRATION V14 → V15 — Calendrier collectif des jours fériés
+    // ========================================================================
+
+    async function migrateToV15(grist, metadata) {
+        log('Migration v14 → v15: shared-holidays-v15');
+
+        var docApi = getDocApi(grist);
+        var existingTables = metadata.tablesByName || {};
+        var existingColumns = metadata.columnsByKey || {};
+        var holidayColumns = [
+            { id: 'date', type: 'Date' },
+            { id: 'libelle', type: 'Text' },
+            { id: 'actif', type: 'Bool' },
+            { id: 'origine', type: 'Choice' },
+            { id: 'integration', type: 'Text' },
+            { id: 'externalKey', type: 'Text' },
+            { id: 'sourceUpdatedAt', type: 'DateTime' }
+        ];
+        var actions = [];
+
+        // La table est créée avant les formules qui la consultent. Cette étape
+        // est additive et réexécutable après une migration interrompue.
+        if (!existingTables.JoursFeries) {
+            actions.push(['AddTable', 'JoursFeries', holidayColumns.map(function(column) {
+                return { id: column.id, type: column.type, isFormula: false };
+            })]);
+        } else {
+            holidayColumns.forEach(function(column) {
+                var key = 'JoursFeries.' + column.id;
+                if (!existingColumns[key]) {
+                    actions.push(['AddColumn', 'JoursFeries', column.id, {
+                        type: column.type,
+                        isFormula: false
+                    }]);
+                }
+            });
+        }
+
+        if (actions.length > 0) {
+            await docApi.applyUserActions(actions);
+            metadata = await loadMigrationMetadata(grist);
+            existingTables = metadata.tablesByName || {};
+            existingColumns = metadata.columnsByKey || {};
+        }
+
+        if (!existingTables.JoursFeries) {
+            throw new Error('SHARED_HOLIDAYS_TABLE_MISSING: JoursFeries est requise');
+        }
+        if (!existingTables.MemberDailyCapacities) {
+            throw new Error('SHARED_HOLIDAYS_CAPACITY_TABLE_MISSING: MemberDailyCapacities est requise');
+        }
+        if (!SCHEMA || !SCHEMA.formulas || !SCHEMA.formulas.MemberDailyCapacities) {
+            throw new Error('SHARED_HOLIDAYS_SCHEMA_MISSING: Les formules de capacité sont absentes du schéma');
+        }
+
+        var formulaActions = [];
+        ['disponibiliteRatio', 'motifIndisponibilite'].forEach(function(columnId) {
+            var key = 'MemberDailyCapacities.' + columnId;
+            var current = existingColumns[key];
+            var expectedFormula = SCHEMA.formulas.MemberDailyCapacities[columnId];
+            var expectedType = columnId === 'motifIndisponibilite' ? 'Text' : 'Numeric';
+
+            if (!current) {
+                formulaActions.push(['AddColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+                return;
+            }
+            if (current.type && current.type !== 'Any' && current.type !== expectedType) {
+                throw new Error('SHARED_HOLIDAYS_TYPE_MISMATCH: ' + key + ' doit être de type ' + expectedType);
+            }
+            if (!current.isFormula || current.formula !== expectedFormula) {
+                formulaActions.push(['ModifyColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+            }
+        });
+
+        if (formulaActions.length > 0) await docApi.applyUserActions(formulaActions);
+
+        return {
+            success: true,
+            message: 'Migration v15 appliquée',
+            actionsExecuted: actions.length + formulaActions.length,
+            metadata: actions.length || formulaActions.length ? await loadMigrationMetadata(grist) : metadata
+        };
+    }
+
+    // ========================================================================
     // LISTE DES MIGRATIONS
     // ========================================================================
     
@@ -6962,6 +7076,12 @@ if (typeof globalThis !== 'undefined') {
             name: 'planned-unavailability-and-planning-state-v14',
             description: 'Ajout des indisponibilités prévisionnelles et de l’état de cohérence du plan',
             run: migrateToV14
+        },
+        {
+            version: 15,
+            name: 'shared-holidays-v15',
+            description: 'Ajout du calendrier collectif des jours fériés Lucca',
+            run: migrateToV15
         }
     ];
 
@@ -8955,6 +9075,7 @@ const S = {
   feuilles: [],             // enveloppes personne x semaine (workflow)
   mesGeres: [],             // ids Team que je supervise (agents_geres de l'annuaire)
   disponibilites: [],       // table Disponibilites (congés, etc.)
+  holidays: [],             // calendrier collectif JoursFeries
   filterManager: null,      // FilterManager pour les filtres inter-widgets
   filters: { assignee: [], team: [], project: [], programme: [] },  // filtres actifs
   visiblePersonIds: [],     // Personnes affichees (apres filtres)
@@ -12139,7 +12260,8 @@ function buildCraIndexes() {
         absenceHours: null,
         motif: '',
         labels: [],
-        factAvailabilityRatio: null
+        factAvailabilityRatio: null,
+        isHoliday: false
       });
     }
     return availabilityByPersonDate.get(key);
@@ -12156,6 +12278,22 @@ function buildCraIndexes() {
     info.availableCapacity = capacity.capaciteDisponible;
     info.absenceHours = capacity.absenceHeures;
     info.motif = String(capacity.motifIndisponibilite || '');
+  }
+
+  // Les jours fériés s'appliquent à tous les membres actifs. On les indexe
+  // directement afin que le CRA les affiche même avant la matérialisation de
+  // la capacité quotidienne (et que la saisie soit bloquée sans ambiguïté).
+  for (const holiday of (S.holidays || [])) {
+    if (holiday.actif === false || holiday.actif === 0 || holiday.actif === '0') continue;
+    const dateKey = localDateIso(gristToMs(holiday.date));
+    if (!visibleDayByKey.has(dateKey)) continue;
+    const label = 'Jour férié : ' + (String(holiday.libelle || '').trim() || 'Jour férié');
+    for (const member of (S.team || [])) {
+      if (member.actif === false) continue;
+      const info = ensureAvailability(member.id, dateKey);
+      info.isHoliday = true;
+      if (!info.labels.includes(label)) info.labels.push(label);
+    }
   }
 
   for (const availability of (S.disponibilites || [])) {
@@ -12186,15 +12324,15 @@ function buildCraIndexes() {
     const theoretical = info.theoreticalCapacity !== null && info.theoreticalCapacity !== undefined
       ? Number(info.theoreticalCapacity)
       : fallbackTheoretical;
-    const available = info.availableCapacity !== null && info.availableCapacity !== undefined
+    const available = info.isHoliday ? 0 : (info.availableCapacity !== null && info.availableCapacity !== undefined
       ? Number(info.availableCapacity)
-      : (info.factAvailabilityRatio === null ? theoretical : theoretical * info.factAvailabilityRatio);
+      : (info.factAvailabilityRatio === null ? theoretical : theoretical * info.factAvailabilityRatio));
     const reducedByCapacity = theoretical > 0 && available < theoretical - 0.001;
     const hasMotif = info.labels.length > 0 || Boolean(info.motif);
     // Même sur un document antérieur aux formules v11, une capacité réduite
     // doit rester visible. Le motif précis sera enrichi dès qu'un fait
     // Disponibilites est disponible.
-    info.isIndispo = hasMotif || Number(info.absenceHours) > 0 ||
+    info.isIndispo = info.isHoliday || hasMotif || Number(info.absenceHours) > 0 ||
       reducedByCapacity || info.factAvailabilityRatio !== null && info.factAvailabilityRatio < 1;
     info.isFullDay = info.isIndispo && available <= 0.001;
     info.isReduced = info.isIndispo && (reducedByCapacity || info.factAvailabilityRatio !== null && info.factAvailabilityRatio < 1);

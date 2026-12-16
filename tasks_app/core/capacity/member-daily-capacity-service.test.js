@@ -187,6 +187,29 @@ describe('Member Daily Capacity Service', () => {
         capaciteDisponible: 0
       });
     });
+
+    test('applique un jour férié collectif à tous les calculs sans disponibilité individuelle', () => {
+      const result = buildDesiredMemberDailyCapacities({
+        memberId: 1,
+        weeklyCapacity: 35,
+        holidays: [{ date: '2026-07-14', libelle: 'Fête nationale', actif: true }],
+        startDate: '2026-07-13',
+        endDate: '2026-07-15',
+        defaultWeeklyCapacity: 35
+      });
+
+      expect(result.errors).toEqual([]);
+      expect(result.capacities[1]).toMatchObject({
+        date: '2026-07-14',
+        capaciteTheorique: 7,
+        disponibiliteRatio: 0,
+        capaciteDisponible: 0,
+        absenceHeures: 7,
+        commentaire: 'Jour férié : Fête nationale'
+      });
+      expect(result.capacities[0].capaciteDisponible).toBe(7);
+      expect(result.capacities[2].capaciteDisponible).toBe(7);
+    });
     
     test('devrait prendre le ratio minimum en cas de chevauchement', () => {
       const result = buildDesiredMemberDailyCapacities({

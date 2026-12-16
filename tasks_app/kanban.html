@@ -1981,6 +1981,7 @@
         'TaskAssignments',
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
+        'JoursFeries',
         'MemberDailyCapacities',
         'MemberCapacityCoverage',
         'MemberPlanningState',
@@ -1998,6 +1999,7 @@
     var OPTIONAL_PERMISSION_DATA_TABLES = [
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
+        'JoursFeries',
         'MemberDailyCapacities',
         'MemberCapacityCoverage',
         'MemberPlanningState',
@@ -2122,6 +2124,7 @@
                 UserFilters: (data.UserFilters || data.userFilters || []).slice(),
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
                 IndisponibilitesPrevisionnelles: (data.IndisponibilitesPrevisionnelles || data.indisponibilitesPrevisionnelles || []).slice(),
+                JoursFeries: (data.JoursFeries || data.joursFeries || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
                 MemberCapacityCoverage: (data.MemberCapacityCoverage || data.memberCapacityCoverage || []).slice(),
                 MemberPlanningState: (data.MemberPlanningState || data.memberPlanningState || []).slice(),
@@ -2169,6 +2172,7 @@
                 UserFilters: indexById(snapshot.tables.UserFilters),
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
                 IndisponibilitesPrevisionnelles: indexById(snapshot.tables.IndisponibilitesPrevisionnelles),
+                JoursFeries: indexById(snapshot.tables.JoursFeries),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
                 MemberCapacityCoverage: indexById(snapshot.tables.MemberCapacityCoverage),
                 MemberPlanningState: indexById(snapshot.tables.MemberPlanningState),
@@ -2877,7 +2881,7 @@
         var current = mutation.current;
         var proposed = mutation.proposed || {};
 
-        if (table === 'Team' || table === 'Entites' || table === 'Programmes' || table === 'KanbanSteps' ||
+        if (table === 'Team' || table === 'Entites' || table === 'Programmes' || table === 'KanbanSteps' || table === 'JoursFeries' ||
             table === 'TaskFlowSettings' || table === 'CRAExportSettings' || table === 'TaskFlow_Meta' || table === 'Competences') {
             return actorIsAdmin(snapshot)
                 ? allow('ADMIN')
@@ -4429,18 +4433,18 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // Version courante du schéma
-    var SCHEMA_VERSION = 14;
+    var SCHEMA_VERSION = 15;
 
-    // Projection quotidienne v14. Les indisponibilités réelles restent la
+    // Projection quotidienne v15. Les indisponibilités réelles restent la
     // source prioritaire. Les indisponibilités prévisionnelles ne sont prises
     // en compte qu'en repli, pour conserver la valeur réellement connue quand
     // les deux sources se recouvrent.
     var MEMBER_DAILY_CAPACITY_FORMULAS = {
         capaciteTheorique: 'settings = TaskFlowSettings.lookupOne()\ndefaultWeekly = (settings.heuresParJour * 5) if settings and settings.heuresParJour is not None else 35\nweekly = $membre.capaciteHebdo if $membre and $membre.capaciteHebdo is not None else defaultWeekly\nweekly / 5 if $date and $date.weekday() < 5 else 0',
-        disponibiliteRatio: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionActive = bool($date) and any(p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin for p in previsions)\nmin(ratios) if ratios else (1 if facts else (0 if previsionActive else 1))',
+        disponibiliteRatio: 'feries = JoursFeries.lookupRecords(date=$date, actif=True)\nfacteursFeries = [0 for ferie in feries]\nfacts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nratios = [fact.dispo for fact in facts if fact.dispo is not None]\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionActive = bool($date) and any(p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin for p in previsions)\nmin(facteursFeries + ratios) if facteursFeries or ratios else (0 if previsionActive else 1)',
         capaciteDisponible: 'round(($capaciteTheorique or 0) * ($disponibiliteRatio if $disponibiliteRatio is not None else 1), 2)',
         absenceHeures: 'round(max(0, ($capaciteTheorique or 0) - ($capaciteDisponible or 0)), 2)',
-        motifIndisponibilite: 'facts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionTypes = ["Prévision : " + (p.type or "Indisponibilité") for p in previsions if $date and p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin]\n", ".join(sorted(set(fact.type for fact in facts if fact.type))) if facts else ", ".join(sorted(set(previsionTypes)))'
+        motifIndisponibilite: 'feries = JoursFeries.lookupRecords(date=$date, actif=True)\nferieLabels = ["Jour férié : " + (ferie.libelle or "Jour férié") for ferie in feries]\nfacts = Disponibilites.lookupRecords(membre=$membre, date=$date, actif=True)\nprevisions = IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)\nprevisionTypes = ["Prévision : " + (p.type or "Indisponibilité") for p in previsions if $date and p.dateDebut and p.dateFin and p.dateDebut <= $date <= p.dateFin]\n", ".join(sorted(set(ferieLabels + [fact.type for fact in facts if fact.type] + previsionTypes)))'
     };
 
     // Ordre de création des tables (important pour les dépendances)
@@ -4457,6 +4461,7 @@ if (typeof globalThis !== 'undefined') {
         'KanbanSteps',
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
+        'JoursFeries',
         'MemberCapacityCoverage',
         'MemberDailyCapacities',
         'MemberPlanningState',
@@ -4691,6 +4696,22 @@ if (typeof globalThis !== 'undefined') {
                 { id: 'dateDebut',    opts: dataColumn('Date') },
                 { id: 'dateFin',      opts: dataColumn('Date') },
                 { id: 'type',         opts: dataColumn('Choice') }
+            ]
+        },
+
+        // =========================================================================
+        // JoursFeries — Calendrier collectif, sans duplication par membre
+        // =========================================================================
+        JoursFeries: {
+            label: 'Jours fériés',
+            columns: [
+                { id: 'date',             opts: dataColumn('Date') },
+                { id: 'libelle',          opts: dataColumn('Text') },
+                { id: 'actif',            opts: dataColumn('Bool') },
+                { id: 'origine',          opts: dataColumn('Choice') },
+                { id: 'integration',      opts: dataColumn('Text') },
+                { id: 'externalKey',      opts: dataColumn('Text') },
+                { id: 'sourceUpdatedAt',  opts: dataColumn('DateTime') }
             ]
         },
 
@@ -7243,6 +7264,99 @@ if (typeof globalThis !== 'undefined') {
     }
 
     // ========================================================================
+    // MIGRATION V14 → V15 — Calendrier collectif des jours fériés
+    // ========================================================================
+
+    async function migrateToV15(grist, metadata) {
+        log('Migration v14 → v15: shared-holidays-v15');
+
+        var docApi = getDocApi(grist);
+        var existingTables = metadata.tablesByName || {};
+        var existingColumns = metadata.columnsByKey || {};
+        var holidayColumns = [
+            { id: 'date', type: 'Date' },
+            { id: 'libelle', type: 'Text' },
+            { id: 'actif', type: 'Bool' },
+            { id: 'origine', type: 'Choice' },
+            { id: 'integration', type: 'Text' },
+            { id: 'externalKey', type: 'Text' },
+            { id: 'sourceUpdatedAt', type: 'DateTime' }
+        ];
+        var actions = [];
+
+        // La table est créée avant les formules qui la consultent. Cette étape
+        // est additive et réexécutable après une migration interrompue.
+        if (!existingTables.JoursFeries) {
+            actions.push(['AddTable', 'JoursFeries', holidayColumns.map(function(column) {
+                return { id: column.id, type: column.type, isFormula: false };
+            })]);
+        } else {
+            holidayColumns.forEach(function(column) {
+                var key = 'JoursFeries.' + column.id;
+                if (!existingColumns[key]) {
+                    actions.push(['AddColumn', 'JoursFeries', column.id, {
+                        type: column.type,
+                        isFormula: false
+                    }]);
+                }
+            });
+        }
+
+        if (actions.length > 0) {
+            await docApi.applyUserActions(actions);
+            metadata = await loadMigrationMetadata(grist);
+            existingTables = metadata.tablesByName || {};
+            existingColumns = metadata.columnsByKey || {};
+        }
+
+        if (!existingTables.JoursFeries) {
+            throw new Error('SHARED_HOLIDAYS_TABLE_MISSING: JoursFeries est requise');
+        }
+        if (!existingTables.MemberDailyCapacities) {
+            throw new Error('SHARED_HOLIDAYS_CAPACITY_TABLE_MISSING: MemberDailyCapacities est requise');
+        }
+        if (!SCHEMA || !SCHEMA.formulas || !SCHEMA.formulas.MemberDailyCapacities) {
+            throw new Error('SHARED_HOLIDAYS_SCHEMA_MISSING: Les formules de capacité sont absentes du schéma');
+        }
+
+        var formulaActions = [];
+        ['disponibiliteRatio', 'motifIndisponibilite'].forEach(function(columnId) {
+            var key = 'MemberDailyCapacities.' + columnId;
+            var current = existingColumns[key];
+            var expectedFormula = SCHEMA.formulas.MemberDailyCapacities[columnId];
+            var expectedType = columnId === 'motifIndisponibilite' ? 'Text' : 'Numeric';
+
+            if (!current) {
+                formulaActions.push(['AddColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+                return;
+            }
+            if (current.type && current.type !== 'Any' && current.type !== expectedType) {
+                throw new Error('SHARED_HOLIDAYS_TYPE_MISMATCH: ' + key + ' doit être de type ' + expectedType);
+            }
+            if (!current.isFormula || current.formula !== expectedFormula) {
+                formulaActions.push(['ModifyColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+            }
+        });
+
+        if (formulaActions.length > 0) await docApi.applyUserActions(formulaActions);
+
+        return {
+            success: true,
+            message: 'Migration v15 appliquée',
+            actionsExecuted: actions.length + formulaActions.length,
+            metadata: actions.length || formulaActions.length ? await loadMigrationMetadata(grist) : metadata
+        };
+    }
+
+    // ========================================================================
     // LISTE DES MIGRATIONS
     // ========================================================================
     
@@ -7324,6 +7438,12 @@ if (typeof globalThis !== 'undefined') {
             name: 'planned-unavailability-and-planning-state-v14',
             description: 'Ajout des indisponibilités prévisionnelles et de l’état de cohérence du plan',
             run: migrateToV14
+        },
+        {
+            version: 15,
+            name: 'shared-holidays-v15',
+            description: 'Ajout du calendrier collectif des jours fériés Lucca',
+            run: migrateToV15
         }
     ];
 
@@ -9773,26 +9893,27 @@ if $projet and $projet.responsable:
             document.querySelectorAll('.filter-menu').forEach(function (menu) { menu.classList.remove('open'); });
             if (TF.isReadOnly()) {
                 showToast('Lecture seule : migration impossible', 'error');
-                return;
+                return { success: false, code: 'READ_ONLY' };
             }
             if (!gristReady || !window.TaskFlowMigrations) {
                 showToast('Moteur de migrations indisponible', 'error');
-                return;
+                return { success: false, code: 'MIGRATION_ENGINE_UNAVAILABLE' };
             }
 
             try {
+                showToast('Vérification des migrations TaskFlow…', 'info');
                 var currentVersion = await TaskFlowMigrations.getCurrentVersion(grist);
                 var pending = TaskFlowMigrations.getPendingMigrations(currentVersion);
                 if (pending.length === 0) {
                     showToast('Schéma déjà à jour (v' + currentVersion + ')', 'success');
-                    return;
+                    return { success: true, applied: 0, finalVersion: currentVersion };
                 }
 
                 var historical = pending.filter(function (migration) { return migration.version < 6; });
                 if (historical.length > 0) {
-                    showToast('Migration historique détectée : utilisez une copie du document avant mise à niveau', 'error');
+                    showToast('Migration historique détectée (v' + currentVersion + ') : mise à niveau automatique refusée par sécurité', 'error');
                     console.warn('[TaskFlow migrations] Refus sur production potentielle', pending);
-                    return;
+                    return { success: false, code: 'HISTORICAL_MIGRATION_REQUIRES_COPY', currentVersion: currentVersion };
                 }
 
                 var names = pending.map(function (migration) { return 'v' + migration.version + ' ' + migration.name; }).join('\n');
@@ -9801,9 +9922,14 @@ if $projet and $projet.responsable:
                 var result = await TaskFlowMigrations.runMigrations(grist, currentVersion);
                 if (!result.success) throw new Error('Certaines migrations ont échoué');
                 showToast('Migrations appliquées — schéma v' + result.finalVersion, 'success');
+                // Un rechargement propre évite de conserver les contrôles de
+                // schéma, les données et les écouteurs de l'ancienne version.
+                window.setTimeout(function () { window.location.reload(); }, 350);
+                return result;
             } catch (error) {
                 console.error('[TaskFlow migrations]', error);
                 showToast('Échec migration : ' + (error.message || error), 'error');
+                return { success: false, code: 'MIGRATION_FAILED', error: error };
             }
         }
 
@@ -9917,8 +10043,12 @@ if $projet and $projet.responsable:
                 return existingTables.indexOf(table) !== -1;
             });
             if (hasExistingTaskFlow) {
-                showToast('Bootstrap complet bloqué sur un document existant ; utilisez les migrations versionnées', 'error');
-                return Promise.reject(new Error('EXISTING_DOCUMENT_BOOTSTRAP_DISABLED'));
+                // Le diagnostic propose une « mise à niveau » ; sur un
+                // document déjà TaskFlow, cette action doit réellement lancer
+                // les migrations versionnées et non le bootstrap du document
+                // neuf, qui est (à juste titre) interdit ici.
+                showToast('Document existant détecté : application des migrations versionnées…', 'info');
+                return runPendingTaskFlowMigrations();
             }
 
             // Single-flight : réutiliser la même Promise si une installation est en cours
@@ -10294,6 +10424,17 @@ if $projet and $projet.responsable:
         }
         let entites = [];
         let programmes = [];
+        async function fetchOptionalKanbanTable(tableId) {
+            try {
+                return await grist.docApi.fetchTable(tableId);
+            } catch (error) {
+                // Ces tables enrichissent les filtres et les colonnes, mais
+                // leur ACL ne doit jamais vider les actions déjà accessibles.
+                console.warn('[Kanban] Table optionnelle indisponible:', tableId, error);
+                return null;
+            }
+        }
+
         async function loadAllData() { 
             const loadStart = Date.now();
             const PERF_DEBUG = new URLSearchParams(location.search).get('debugPerf') === '1';
@@ -10315,10 +10456,10 @@ if $projet and $projet.responsable:
                     grist.docApi.fetchTable('Actions'),
                     grist.docApi.fetchTable('Team'),
                     grist.docApi.fetchTable('Projects'),
-                    grist.docApi.fetchTable('Entites'),
-                    grist.docApi.fetchTable('Programmes'),
-                    grist.docApi.fetchTable('KanbanSteps'),
-                    grist.docApi.fetchTable('TaskFlowSettings').catch(() => null)
+                    fetchOptionalKanbanTable('Entites'),
+                    fetchOptionalKanbanTable('Programmes'),
+                    fetchOptionalKanbanTable('KanbanSteps'),
+                    fetchOptionalKanbanTable('TaskFlowSettings')
                 ]);
                 
                 if (PERF_DEBUG) {
@@ -10731,23 +10872,34 @@ if $projet and $projet.responsable:
         let columnSortable = null;  // Référence pour le sortable des colonnes
         
         function render() {
-            sortableInstances.forEach(s => s.destroy());
-            sortableInstances = [];
-            if (columnSortable) { columnSortable.destroy(); columnSortable = null; }
-            
             const container = document.getElementById('kanbanContainer');
-            // Utiliser le FilterManager pour obtenir les Actions filtrées
-            // Le post-filter Kanban transforme les tâches filtrées en actions filtrées
-            const fa = filterManager ? filterManager.filterTasks(tasks) : actions;
-            console.log('Render:', { 
-              totalTasks: tasks.length, 
-              filteredActions: fa.length, 
-              filters: filterManager?.filters,
-              config: filterManager?.widgetConfig
-            });
-            const columns = buildColumns(fa);
+            if (!container) return;
+            try {
+                sortableInstances.forEach(s => s.destroy());
+                sortableInstances = [];
+                if (columnSortable) { columnSortable.destroy(); columnSortable = null; }
+
+                // Utiliser le FilterManager pour obtenir les Actions filtrées.
+                // Si un filtre tiers échoue, conserver l'affichage fonctionnel
+                // des actions plutôt que de laisser une surface blanche.
+                let fa = actions;
+                try {
+                    fa = filterManager ? filterManager.filterTasks(tasks) : actions;
+                    if (!Array.isArray(fa)) throw new Error('Le filtre Kanban ne retourne pas une liste');
+                } catch (filterError) {
+                    console.error('[Kanban] Filtrage indisponible, repli sur les actions non filtrées:', filterError);
+                    showToast('Filtres Kanban indisponibles : affichage non filtré', 'warning');
+                    fa = actions;
+                }
+                console.log('Render:', {
+                  totalTasks: tasks.length,
+                  filteredActions: fa.length,
+                  filters: filterManager?.filters,
+                  config: filterManager?.widgetConfig
+                });
+                const columns = buildColumns(fa);
             
-            container.innerHTML = columns.map(col => `
+                container.innerHTML = columns.map(col => `
                 <div class="kanban-column" data-column-key="${escapeHtml(String(col.key))}">
                     <div class="column-header" style="cursor: grab;">
                         <span class="column-title ${groupBy === 'statut' ? 'editable' : ''}" ${groupBy === 'statut' ? 'data-column-action="rename"' : ''} title="${groupBy === 'statut' ? 'Double-cliquer pour renommer (drag depuis le header pour réordonner)' : ''}">
@@ -10761,27 +10913,27 @@ if $projet and $projet.responsable:
                     </div>
                     <div class="column-body ${col.tasks.length ? '' : 'is-empty'}" data-column-key="${escapeHtml(String(col.key))}">${col.tasks.length ? col.tasks.map(a => renderActionCard(a)).join('') : renderEmptyColumn(col)}</div>
                 </div>
-            `).join('') + (groupBy === 'statut' ? `<div class="kanban-add-column"><button onclick="addStatusColumn()" title="Ajouter une étape">+</button></div>` : '');
+                `).join('') + (groupBy === 'statut' ? `<div class="kanban-add-column"><button onclick="addStatusColumn()" title="Ajouter une étape">+</button></div>` : '');
 
-            bindKanbanCardActions(container);
+                bindKanbanCardActions(container);
 
-            container.querySelectorAll('[data-column-action="rename"]').forEach(renameControl => {
+                container.querySelectorAll('[data-column-action="rename"]').forEach(renameControl => {
                 const eventName = renameControl.classList.contains('column-title') ? 'dblclick' : 'click';
                 renameControl.addEventListener(eventName, () => {
                     const column = renameControl.closest('.kanban-column');
                     if (column) renameStatusColumn(column.dataset.columnKey, renameControl);
                 });
-            });
-            container.querySelectorAll('[data-column-action="create"]').forEach(createControl => {
+                });
+                container.querySelectorAll('[data-column-action="create"]').forEach(createControl => {
                 createControl.addEventListener('click', () => {
                     const column = createControl.closest('.kanban-column');
                     if (column) openCreateActionPanelForColumn(column.dataset.columnKey);
                 });
-            });
+                });
             
             // Initialize Sortable sur les colonnes (drag & drop des étapes) - uniquement en mode statut
             // Utiliser 'handle' pour ne draguer que depuis le header, évitant le conflit avec les tâches
-            if (groupBy === 'statut') {
+                if (groupBy === 'statut' && typeof Sortable !== 'undefined') {
                 columnSortable = new Sortable(container, {
                     animation: 150,
                     ghostClass: 'sortable-ghost',
@@ -10793,10 +10945,10 @@ if $projet and $projet.responsable:
                         }
                     }
                 });
-            }
+                }
             
             // Initialize Sortable sur les corps des colonnes (drag & drop des tâches)
-            container.querySelectorAll('.column-body[data-column-key]').forEach(columnBody => {
+                if (typeof Sortable !== 'undefined') container.querySelectorAll('.column-body[data-column-key]').forEach(columnBody => {
                 sortableInstances.push(new Sortable(columnBody, {
                     group: 'tasks',
                     animation: 150,
@@ -10804,7 +10956,15 @@ if $projet and $projet.responsable:
                     chosenClass: 'sortable-chosen',
                     onEnd: (evt) => handleDrop(evt)
                 }));
-            });
+                });
+            } catch (error) {
+                console.error('[Kanban] Erreur de rendu:', error);
+                container.innerHTML = '<div class="tf-empty" style="width:100%;margin:auto">'
+                    + '<div class="tf-empty-title">Le Kanban n’a pas pu être affiché</div>'
+                    + '<div class="tf-empty-sub">Les données ne sont pas modifiées. Rechargez la page ; si le problème persiste, transmettez le message de la console.</div>'
+                    + '<button class="tf-empty-btn" type="button" onclick="location.reload()">Recharger</button></div>';
+                showToast('Erreur d’affichage Kanban : voir la console', 'error');
+            }
         }
 
         function bindKanbanCardActions(container) {

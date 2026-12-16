@@ -1357,6 +1357,99 @@
     }
 
     // ========================================================================
+    // MIGRATION V14 → V15 — Calendrier collectif des jours fériés
+    // ========================================================================
+
+    async function migrateToV15(grist, metadata) {
+        log('Migration v14 → v15: shared-holidays-v15');
+
+        var docApi = getDocApi(grist);
+        var existingTables = metadata.tablesByName || {};
+        var existingColumns = metadata.columnsByKey || {};
+        var holidayColumns = [
+            { id: 'date', type: 'Date' },
+            { id: 'libelle', type: 'Text' },
+            { id: 'actif', type: 'Bool' },
+            { id: 'origine', type: 'Choice' },
+            { id: 'integration', type: 'Text' },
+            { id: 'externalKey', type: 'Text' },
+            { id: 'sourceUpdatedAt', type: 'DateTime' }
+        ];
+        var actions = [];
+
+        // La table est créée avant les formules qui la consultent. Cette étape
+        // est additive et réexécutable après une migration interrompue.
+        if (!existingTables.JoursFeries) {
+            actions.push(['AddTable', 'JoursFeries', holidayColumns.map(function(column) {
+                return { id: column.id, type: column.type, isFormula: false };
+            })]);
+        } else {
+            holidayColumns.forEach(function(column) {
+                var key = 'JoursFeries.' + column.id;
+                if (!existingColumns[key]) {
+                    actions.push(['AddColumn', 'JoursFeries', column.id, {
+                        type: column.type,
+                        isFormula: false
+                    }]);
+                }
+            });
+        }
+
+        if (actions.length > 0) {
+            await docApi.applyUserActions(actions);
+            metadata = await loadMigrationMetadata(grist);
+            existingTables = metadata.tablesByName || {};
+            existingColumns = metadata.columnsByKey || {};
+        }
+
+        if (!existingTables.JoursFeries) {
+            throw new Error('SHARED_HOLIDAYS_TABLE_MISSING: JoursFeries est requise');
+        }
+        if (!existingTables.MemberDailyCapacities) {
+            throw new Error('SHARED_HOLIDAYS_CAPACITY_TABLE_MISSING: MemberDailyCapacities est requise');
+        }
+        if (!SCHEMA || !SCHEMA.formulas || !SCHEMA.formulas.MemberDailyCapacities) {
+            throw new Error('SHARED_HOLIDAYS_SCHEMA_MISSING: Les formules de capacité sont absentes du schéma');
+        }
+
+        var formulaActions = [];
+        ['disponibiliteRatio', 'motifIndisponibilite'].forEach(function(columnId) {
+            var key = 'MemberDailyCapacities.' + columnId;
+            var current = existingColumns[key];
+            var expectedFormula = SCHEMA.formulas.MemberDailyCapacities[columnId];
+            var expectedType = columnId === 'motifIndisponibilite' ? 'Text' : 'Numeric';
+
+            if (!current) {
+                formulaActions.push(['AddColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+                return;
+            }
+            if (current.type && current.type !== 'Any' && current.type !== expectedType) {
+                throw new Error('SHARED_HOLIDAYS_TYPE_MISMATCH: ' + key + ' doit être de type ' + expectedType);
+            }
+            if (!current.isFormula || current.formula !== expectedFormula) {
+                formulaActions.push(['ModifyColumn', 'MemberDailyCapacities', columnId, {
+                    type: expectedType,
+                    isFormula: true,
+                    formula: expectedFormula
+                }]);
+            }
+        });
+
+        if (formulaActions.length > 0) await docApi.applyUserActions(formulaActions);
+
+        return {
+            success: true,
+            message: 'Migration v15 appliquée',
+            actionsExecuted: actions.length + formulaActions.length,
+            metadata: actions.length || formulaActions.length ? await loadMigrationMetadata(grist) : metadata
+        };
+    }
+
+    // ========================================================================
     // LISTE DES MIGRATIONS
     // ========================================================================
     
@@ -1438,6 +1531,12 @@
             name: 'planned-unavailability-and-planning-state-v14',
             description: 'Ajout des indisponibilités prévisionnelles et de l’état de cohérence du plan',
             run: migrateToV14
+        },
+        {
+            version: 15,
+            name: 'shared-holidays-v15',
+            description: 'Ajout du calendrier collectif des jours fériés Lucca',
+            run: migrateToV15
         }
     ];
 

@@ -36,6 +36,7 @@
         'TaskAssignments',
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
+        'JoursFeries',
         'MemberDailyCapacities',
         'MemberCapacityCoverage',
         'MemberPlanningState',
@@ -53,6 +54,7 @@
     var OPTIONAL_PERMISSION_DATA_TABLES = [
         'Disponibilites',
         'IndisponibilitesPrevisionnelles',
+        'JoursFeries',
         'MemberDailyCapacities',
         'MemberCapacityCoverage',
         'MemberPlanningState',
@@ -177,6 +179,7 @@
                 UserFilters: (data.UserFilters || data.userFilters || []).slice(),
                 Disponibilites: (data.Disponibilites || data.disponibilites || []).slice(),
                 IndisponibilitesPrevisionnelles: (data.IndisponibilitesPrevisionnelles || data.indisponibilitesPrevisionnelles || []).slice(),
+                JoursFeries: (data.JoursFeries || data.joursFeries || []).slice(),
                 MemberDailyCapacities: (data.MemberDailyCapacities || data.memberDailyCapacities || []).slice(),
                 MemberCapacityCoverage: (data.MemberCapacityCoverage || data.memberCapacityCoverage || []).slice(),
                 MemberPlanningState: (data.MemberPlanningState || data.memberPlanningState || []).slice(),
@@ -224,6 +227,7 @@
                 UserFilters: indexById(snapshot.tables.UserFilters),
                 Disponibilites: indexById(snapshot.tables.Disponibilites),
                 IndisponibilitesPrevisionnelles: indexById(snapshot.tables.IndisponibilitesPrevisionnelles),
+                JoursFeries: indexById(snapshot.tables.JoursFeries),
                 MemberDailyCapacities: indexById(snapshot.tables.MemberDailyCapacities),
                 MemberCapacityCoverage: indexById(snapshot.tables.MemberCapacityCoverage),
                 MemberPlanningState: indexById(snapshot.tables.MemberPlanningState),
@@ -932,7 +936,7 @@
         var current = mutation.current;
         var proposed = mutation.proposed || {};
 
-        if (table === 'Team' || table === 'Entites' || table === 'Programmes' || table === 'KanbanSteps' ||
+        if (table === 'Team' || table === 'Entites' || table === 'Programmes' || table === 'KanbanSteps' || table === 'JoursFeries' ||
             table === 'TaskFlowSettings' || table === 'CRAExportSettings' || table === 'TaskFlow_Meta' || table === 'Competences') {
             return actorIsAdmin(snapshot)
                 ? allow('ADMIN')

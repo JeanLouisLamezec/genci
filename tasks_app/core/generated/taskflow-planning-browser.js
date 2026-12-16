@@ -2586,6 +2586,23 @@ function normalizeAvailabilityDateRange(availability) {
   };
 }
 
+// Les jours fériés sont un calendrier collectif : une seule ligne par date,
+// jamais une indisponibilité dupliquée pour chaque membre. Ce helper tolère
+// les données partielles pendant la migration et ignore les lignes inactives.
+function buildHolidayLabelsByDate(holidays) {
+  const labelsByDate = new Map();
+  for (const holiday of holidays || []) {
+    if (!holiday || holiday.actif === false || holiday.actif === 0 || holiday.actif === '0' || holiday.actif === 'false') continue;
+    const date = normalizeCivilDate(holiday.date);
+    if (!date) continue;
+    const label = String(holiday.libelle || holiday.label || 'Jour férié').trim() || 'Jour férié';
+    const labels = labelsByDate.get(date) || [];
+    if (!labels.includes(label)) labels.push(label);
+    labelsByDate.set(date, labels);
+  }
+  return labelsByDate;
+}
+
 // ============================================================================
 // VALIDATION
 // ============================================================================
@@ -2727,6 +2744,7 @@ function buildDesiredMemberDailyCapacities(input) {
     memberId,
     weeklyCapacity,
     availabilities = [],
+    holidays = [],
     startDate,
     endDate,
     defaultWeeklyCapacity = DEFAULT_WEEKLY_CAPACITY,
@@ -2765,6 +2783,7 @@ function buildDesiredMemberDailyCapacities(input) {
   
   // Traiter les disponibilités - construire un map par date
   const availabilityMap = new Map();
+  const holidayLabelsByDate = buildHolidayLabelsByDate(holidays);
   
   for (const avail of availabilities) {
     // Le service accepte directement les faits SIRH journaliers et les
@@ -2818,12 +2837,13 @@ function buildDesiredMemberDailyCapacities(input) {
     let disponibiliteRatio = 1;
     let capaciteDisponible = 0;
     let absenceHeures = 0;
+    const holidayLabels = holidayLabelsByDate.get(dateStr);
     
     if (!isWeekend) {
       capaciteTheorique = dailyBaseCapacity;
       
       // Appliquer le ratio de disponibilité
-      const dispoRatio = availabilityMap.get(dateStr);
+      const dispoRatio = holidayLabels && holidayLabels.length ? 0 : availabilityMap.get(dateStr);
       
       if (dispoRatio !== undefined) {
         disponibiliteRatio = dispoRatio;
@@ -2847,7 +2867,7 @@ function buildDesiredMemberDailyCapacities(input) {
       absenceHeures,
       source,
       revision,
-      commentaire: null
+      commentaire: holidayLabels && holidayLabels.length ? 'Jour férié : ' + holidayLabels.join(' / ') : null
     });
     
     currentDate = addDaysUTC(currentDate, 1);
@@ -3082,6 +3102,7 @@ async function ensureMemberDailyCapacities(grist, memberId, startDate, endDate, 
   const {
     weeklyCapacity,
     availabilities = [],
+    holidays = [],
     defaultWeeklyCapacity = DEFAULT_WEEKLY_CAPACITY,
     source = 'calcul',
     dryRun = false,
@@ -3114,6 +3135,7 @@ async function ensureMemberDailyCapacities(grist, memberId, startDate, endDate, 
     memberId,
     weeklyCapacity,
     availabilities,
+    holidays,
     startDate,
     endDate,
     defaultWeeklyCapacity,
@@ -3506,6 +3528,7 @@ function buildCapacitiesFromGrist(memberDailyCapacities) {
  * @param {Object} options - Options
  * @param {number} [options.weeklyCapacity] - Capacité hebdomadaire
  * @param {Array} [options.availabilities] - Disponibilités du membre
+ * @param {Array} [options.holidays] - Jours fériés collectifs applicables
  * @param {number} [options.defaultWeeklyCapacity=35] - Capacité par défaut
  * @param {string} [options.todayIso] - Date de référence pour protéger l'historique
  * @param {boolean} [options.forceHistoricalRebuild] - Si true, autorise la modification de l'historique
@@ -3517,6 +3540,7 @@ async function buildEffectiveMemberDailyCapacityState(grist, memberId, startDate
   const {
     weeklyCapacity,
     availabilities = [],
+    holidays = [],
     defaultWeeklyCapacity = DEFAULT_WEEKLY_CAPACITY,
     todayIso,
     forceHistoricalRebuild = false,
@@ -3535,6 +3559,7 @@ async function buildEffectiveMemberDailyCapacityState(grist, memberId, startDate
     memberId,
     weeklyCapacity,
     availabilities,
+    holidays,
     startDate,
     endDate,
     defaultWeeklyCapacity,
@@ -5573,6 +5598,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         grist.docApi.fetchTable('Feuilles'),
         grist.docApi.fetchTable('Disponibilites'),
         grist.docApi.fetchTable('MemberDailyCapacities'),
+        grist.docApi.fetchTable('JoursFeries').catch(function() { return null; }),
         usesFormulaDrivenCapacity(grist.docApi),
         grist.docApi.fetchTable('TaskFlowSettings').catch(function() { return null; })
       ]);
@@ -5584,8 +5610,9 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       var feuillesTable = tables[4];
       var disponibilitesTable = tables[5];
       var capacitiesTable = tables[6];
-      var formulaDrivenCapacities = tables[7] === true;
-      var settingsTable = tables[8];
+      var holidaysTable = tables[7];
+      var formulaDrivenCapacities = tables[8] === true;
+      var settingsTable = tables[9];
       var hoursPerDay = Number(tableValue(settingsTable, 'heuresParJour', 0, null));
       var defaultWeeklyCapacity = Number.isFinite(hoursPerDay) && hoursPerDay > 0 ? hoursPerDay * 5 : 35;
       
@@ -5737,6 +5764,25 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           }
         }
       }
+
+      // Les jours fériés sont un calendrier collectif. Ils ne portent pas de
+      // membre et sont appliqués au calcul de capacité de chaque personne.
+      var holidays = [];
+      if (holidaysTable && holidaysTable.id) {
+        for (var o = 0; o < holidaysTable.id.length; o++) {
+          var holidayIsActive = tableValue(holidaysTable, 'actif', o, true);
+          if (holidayIsActive === false || holidayIsActive === 0 ||
+              holidayIsActive === '0' || holidayIsActive === 'false') continue;
+          var holidayDate = gristDateToIso(tableValue(holidaysTable, 'date', o, null));
+          if (!holidayDate) continue;
+          holidays.push({
+            id: holidaysTable.id[o],
+            date: holidayDate,
+            libelle: tableValue(holidaysTable, 'libelle', o, 'Jour férié') || 'Jour férié',
+            actif: true
+          });
+        }
+      }
       
       return {
         member: member,
@@ -5745,6 +5791,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         timeEntries: timeEntries,
         capacities: capacities,
         disponibilites: disponibilites,
+        holidays: holidays,
         feuilles: Object.keys(feuillesById).map(function(k) { return feuillesById[k]; }),
         formulaDrivenCapacities: formulaDrivenCapacities,
         defaultWeeklyCapacity: defaultWeeklyCapacity
@@ -5996,6 +6043,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
             memberId: memberId,
             weeklyCapacity: data.member.capaciteHebdo,
             availabilities: data.disponibilites,
+            holidays: data.holidays,
             startDate: period.dateFrom,
             endDate: period.dateTo,
             defaultWeeklyCapacity: data.defaultWeeklyCapacity,
@@ -6409,6 +6457,15 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       
       sortedDisponibilites.forEach(function(d) {
         parts.push('D:' + d.id + ':' + (d.dateDebut || 'null') + ':' + (d.dateFin || 'null') + ':' + (d.dispo || 'null'));
+      });
+
+      // Calendrier collectif : une modification de jour férié doit invalider
+      // l'état de planification au même titre qu'une absence individuelle.
+      var sortedHolidays = (data.holidays || []).slice().sort(function(a, b) {
+        return String(a.date).localeCompare(String(b.date)) || Number(a.id) - Number(b.id);
+      });
+      sortedHolidays.forEach(function(holiday) {
+        parts.push('H:' + holiday.id + ':' + holiday.date + ':' + holiday.libelle);
       });
       
       return parts.join('|');

@@ -48,6 +48,7 @@ function fixture(actorMemberId = 1, overrides = {}) {
     ],
     Disponibilites: overrides.disponibilites || [],
     IndisponibilitesPrevisionnelles: overrides.indisponibilitesPrevisionnelles || [],
+    JoursFeries: overrides.joursFeries || [],
     MemberDailyCapacities: overrides.memberDailyCapacities || [],
     MemberCapacityCoverage: overrides.memberCapacityCoverage || [],
     MemberPlanningState: overrides.memberPlanningState || [],
@@ -566,6 +567,15 @@ describe('TaskFlow permissions - tables de planification et techniques', () => {
     expect(authorize(fixture(3), ['AddRecord', 'IndisponibilitesPrevisionnelles', null, fields])).toMatchObject({
       allowed: false,
       code: 'PLANNED_UNAVAILABILITY_ADMIN_REQUIRED'
+    });
+  });
+
+  test('le calendrier collectif des jours fériés est réservé aux administrateurs', () => {
+    const fields = { date: 1780272000, libelle: 'Fête nationale', actif: true };
+    expect(authorize(fixture(1), ['AddRecord', 'JoursFeries', null, fields]).allowed).toBe(true);
+    expect(authorize(fixture(3), ['AddRecord', 'JoursFeries', null, fields])).toMatchObject({
+      allowed: false,
+      code: 'ADMIN_REQUIRED'
     });
   });
 

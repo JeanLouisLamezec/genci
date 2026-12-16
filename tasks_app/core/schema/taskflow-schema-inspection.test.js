@@ -7,14 +7,14 @@
  * 3. Ne pas signaler les colonnes légitimes finissant par un chiffre
  */
 
-describe('TaskFlow Schema v14', () => {
+describe('TaskFlow Schema v15', () => {
     
     // Charger le schéma
     require('./taskflow-schema.js');
     const SCHEMA = global.TASKFLOW_SCHEMA;
     
-    test('TASKFLOW_SCHEMA.version === 14 et les tables techniques sont déclarées', () => {
-        expect(SCHEMA.version).toBe(14);
+    test('TASKFLOW_SCHEMA.version === 15 et les tables techniques sont déclarées', () => {
+        expect(SCHEMA.version).toBe(15);
         const teamColumns = SCHEMA.tables.Team.columns;
         const adminColumn = teamColumns.find(column => column.id === 'estAdmin');
         expect(adminColumn).toBeDefined();
@@ -49,6 +49,10 @@ describe('TaskFlow Schema v14', () => {
         expect(SCHEMA.tableOrder).toContain('IndisponibilitesPrevisionnelles');
         expect(SCHEMA.tables.IndisponibilitesPrevisionnelles.columns.map(column => column.id)).toEqual([
             'membre', 'dateDebut', 'dateFin', 'type'
+        ]);
+        expect(SCHEMA.tableOrder).toContain('JoursFeries');
+        expect(SCHEMA.tables.JoursFeries.columns.map(column => column.id)).toEqual([
+            'date', 'libelle', 'actif', 'origine', 'integration', 'externalKey', 'sourceUpdatedAt'
         ]);
         expect(SCHEMA.tableOrder).toContain('MemberPlanningState');
         expect(SCHEMA.tables.MemberPlanningState.columns.map(column => column.id)).toEqual([
@@ -138,6 +142,10 @@ describe('TaskFlow Schema v14', () => {
             .not.toContain('Disponibilites.all');
         expect(SCHEMA.formulas.MemberDailyCapacities.disponibiliteRatio)
             .toContain('IndisponibilitesPrevisionnelles.lookupRecords(membre=$membre)');
+        expect(SCHEMA.formulas.MemberDailyCapacities.disponibiliteRatio)
+            .toContain('JoursFeries.lookupRecords(date=$date, actif=True)');
+        expect(SCHEMA.formulas.MemberDailyCapacities.motifIndisponibilite)
+            .toContain('Jour férié : ');
         
         expect(SCHEMA.formulas.TimeEntries).toBeDefined();
         expect(SCHEMA.formulas.TimeEntries.statutFeuille).toBeDefined();

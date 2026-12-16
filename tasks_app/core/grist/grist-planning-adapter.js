@@ -242,6 +242,7 @@ function buildCapacitiesFromGrist(memberDailyCapacities) {
  * @param {Object} options - Options
  * @param {number} [options.weeklyCapacity] - Capacité hebdomadaire
  * @param {Array} [options.availabilities] - Disponibilités du membre
+ * @param {Array} [options.holidays] - Jours fériés collectifs applicables
  * @param {number} [options.defaultWeeklyCapacity=35] - Capacité par défaut
  * @param {string} [options.todayIso] - Date de référence pour protéger l'historique
  * @param {boolean} [options.forceHistoricalRebuild] - Si true, autorise la modification de l'historique
@@ -253,6 +254,7 @@ async function buildEffectiveMemberDailyCapacityState(grist, memberId, startDate
   const {
     weeklyCapacity,
     availabilities = [],
+    holidays = [],
     defaultWeeklyCapacity = DEFAULT_WEEKLY_CAPACITY,
     todayIso,
     forceHistoricalRebuild = false,
@@ -271,6 +273,7 @@ async function buildEffectiveMemberDailyCapacityState(grist, memberId, startDate
     memberId,
     weeklyCapacity,
     availabilities,
+    holidays,
     startDate,
     endDate,
     defaultWeeklyCapacity,

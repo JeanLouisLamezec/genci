@@ -768,6 +768,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         grist.docApi.fetchTable('Feuilles'),
         grist.docApi.fetchTable('Disponibilites'),
         grist.docApi.fetchTable('MemberDailyCapacities'),
+        grist.docApi.fetchTable('JoursFeries').catch(function() { return null; }),
         usesFormulaDrivenCapacity(grist.docApi),
         grist.docApi.fetchTable('TaskFlowSettings').catch(function() { return null; })
       ]);
@@ -779,8 +780,9 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       var feuillesTable = tables[4];
       var disponibilitesTable = tables[5];
       var capacitiesTable = tables[6];
-      var formulaDrivenCapacities = tables[7] === true;
-      var settingsTable = tables[8];
+      var holidaysTable = tables[7];
+      var formulaDrivenCapacities = tables[8] === true;
+      var settingsTable = tables[9];
       var hoursPerDay = Number(tableValue(settingsTable, 'heuresParJour', 0, null));
       var defaultWeeklyCapacity = Number.isFinite(hoursPerDay) && hoursPerDay > 0 ? hoursPerDay * 5 : 35;
       
@@ -932,6 +934,25 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           }
         }
       }
+
+      // Les jours fériés sont un calendrier collectif. Ils ne portent pas de
+      // membre et sont appliqués au calcul de capacité de chaque personne.
+      var holidays = [];
+      if (holidaysTable && holidaysTable.id) {
+        for (var o = 0; o < holidaysTable.id.length; o++) {
+          var holidayIsActive = tableValue(holidaysTable, 'actif', o, true);
+          if (holidayIsActive === false || holidayIsActive === 0 ||
+              holidayIsActive === '0' || holidayIsActive === 'false') continue;
+          var holidayDate = gristDateToIso(tableValue(holidaysTable, 'date', o, null));
+          if (!holidayDate) continue;
+          holidays.push({
+            id: holidaysTable.id[o],
+            date: holidayDate,
+            libelle: tableValue(holidaysTable, 'libelle', o, 'Jour férié') || 'Jour férié',
+            actif: true
+          });
+        }
+      }
       
       return {
         member: member,
@@ -940,6 +961,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         timeEntries: timeEntries,
         capacities: capacities,
         disponibilites: disponibilites,
+        holidays: holidays,
         feuilles: Object.keys(feuillesById).map(function(k) { return feuillesById[k]; }),
         formulaDrivenCapacities: formulaDrivenCapacities,
         defaultWeeklyCapacity: defaultWeeklyCapacity
@@ -1191,6 +1213,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
             memberId: memberId,
             weeklyCapacity: data.member.capaciteHebdo,
             availabilities: data.disponibilites,
+            holidays: data.holidays,
             startDate: period.dateFrom,
             endDate: period.dateTo,
             defaultWeeklyCapacity: data.defaultWeeklyCapacity,
@@ -1604,6 +1627,15 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       
       sortedDisponibilites.forEach(function(d) {
         parts.push('D:' + d.id + ':' + (d.dateDebut || 'null') + ':' + (d.dateFin || 'null') + ':' + (d.dispo || 'null'));
+      });
+
+      // Calendrier collectif : une modification de jour férié doit invalider
+      // l'état de planification au même titre qu'une absence individuelle.
+      var sortedHolidays = (data.holidays || []).slice().sort(function(a, b) {
+        return String(a.date).localeCompare(String(b.date)) || Number(a.id) - Number(b.id);
+      });
+      sortedHolidays.forEach(function(holiday) {
+        parts.push('H:' + holiday.id + ':' + holiday.date + ':' + holiday.libelle);
       });
       
       return parts.join('|');

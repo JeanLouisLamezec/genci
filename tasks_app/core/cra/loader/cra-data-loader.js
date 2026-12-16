@@ -417,6 +417,12 @@ const CRA_TABLES = {
       'commentaire', 'actif'
     ]
   },
+
+  holidays: {
+    tableId: 'JoursFeries',
+    required: false,
+    columns: ['id', 'date', 'libelle', 'actif']
+  },
   
   assignments: {
     tableId: 'TaskAssignments',
@@ -456,6 +462,7 @@ async function fetchCraSnapshot(grist) {
     timeEntries,
     feuilles,
     disponibilites,
+    holidays,
     assignments,
     dailyCapacities,
     currentUser
@@ -468,6 +475,7 @@ async function fetchCraSnapshot(grist) {
     fetchRequiredTable(grist, 'TimeEntries'),
     fetchRequiredTable(grist, 'Feuilles'),
     fetchOptionalTable(grist, 'Disponibilites'),
+    fetchOptionalTable(grist, 'JoursFeries'),
     fetchRequiredTable(grist, 'TaskAssignments'),
     fetchRequiredTable(grist, 'MemberDailyCapacities'),
     getCurrentGristUser(grist)
@@ -484,6 +492,7 @@ async function fetchCraSnapshot(grist) {
     timeEntries: timeEntries && timeEntries.id ? timeEntries.id.length : 0,
     feuilles: feuilles && feuilles.id ? feuilles.id.length : 0,
     disponibilites: disponibilites && disponibilites.id ? disponibilites.id.length : 0,
+    holidays: holidays && holidays.id ? holidays.id.length : 0,
     assignments: assignments && assignments.id ? assignments.id.length : 0,
     dailyCapacities: dailyCapacities && dailyCapacities.id ? dailyCapacities.id.length : 0
   };
@@ -514,6 +523,7 @@ async function fetchCraSnapshot(grist) {
       timeEntries,
       feuilles,
       disponibilites,
+      holidays,
       assignments,
       dailyCapacities,
       currentUser
@@ -577,7 +587,8 @@ function inspectCraSnapshot(rawSnapshot) {
   const optionalTables = [
     'entites',
     'programmes',
-    'disponibilites'
+    'disponibilites',
+    'holidays'
   ];
   
   const requiredColumns = {
@@ -762,6 +773,15 @@ function normalizeCraSnapshot(raw, currentUser) {
     membre: workflowNormalizeMemberId(r.membre),
     actif: r.actif !== false && r.actif !== 0 && r.actif !== '0'
   })) : [];
+
+  const holidays = raw.holidays ? columnarToRows(raw.holidays)
+    .filter(r => r.actif !== false && r.actif !== 0 && r.actif !== '0' && r.actif !== 'false')
+    .map(r => ({
+      id: r.id,
+      date: r.date,
+      libelle: r.libelle || 'Jour férié',
+      actif: true
+    })) : [];
   
   const assignments = columnarToRows(raw.assignments).map(r => ({
     id: r.id,
@@ -827,6 +847,7 @@ function normalizeCraSnapshot(raw, currentUser) {
     entries: timeEntries,
     feuilles,
     disponibilites,
+    holidays,
     assignments,
     dailyCapacities,
     // NOUVEAU : Séparation identité
