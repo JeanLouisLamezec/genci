@@ -29,6 +29,9 @@
   var planningInputFingerprint = typeof module !== 'undefined' && module.exports
     ? require('./member-planning-orchestrator.js').planningInputFingerprint
     : null;
+  var resolveLegacyTimeEntries = typeof module !== 'undefined' && module.exports
+    ? require('./member-planning-orchestrator.js').resolveLegacyTimeEntries
+    : null;
   
   if (!createMemberPlanningOrchestrator) {
     throw new Error('createMemberPlanningOrchestrator is not defined in global scope');
@@ -114,6 +117,67 @@
 
       expect(initial).toBe(sameBusinessData);
       expect(changedAvailability === initial).toBe(false);
+    });
+
+    it('rattache une ancienne prévision uniquement si son affectation active est unique', function() {
+      var entries = [
+        { id: 1, taskId: 20, date: '2027-02-08', plannedHours: 7, actualHours: null, feuille: null },
+        { id: 2, taskId: 20, date: '2027-02-08', plannedHours: 7, actualHours: null, feuille: 4 },
+        { id: 3, taskId: 20, date: '2027-02-08', plannedHours: 7, actualHours: 0, feuille: null },
+        { id: 4, taskId: 20, date: '2027-02-08', plannedHours: 7, actualHours: null, feuille: null }
+      ];
+      resolveLegacyTimeEntries(entries, [
+        { id: 7, tache: 20, dateDebut: '2027-02-01', dateFin: '2027-02-28', actif: true, modeRepartition: 'uniforme' },
+        { id: 8, tache: 20, dateDebut: '2027-02-08', dateFin: '2027-02-08', actif: true, modeRepartition: 'ponctuel' },
+        { id: 9, tache: 20, dateDebut: '2027-03-01', dateFin: '2027-03-31', actif: true, modeRepartition: 'uniforme' }
+      ]);
+      expect(entries[0].assignmentId).toBe(7);
+      expect(entries[0].legacyAssignmentResolved).toBe(true);
+      expect(entries[1].legacyAssignmentResolved).toBe(false);
+      expect(entries[2].legacyAssignmentResolved).toBe(false);
+
+      resolveLegacyTimeEntries([entries[3]], [
+        { id: 7, tache: 20, dateDebut: '2027-02-01', dateFin: '2027-02-28', actif: true },
+        { id: 10, tache: 20, dateDebut: '2027-02-01', dateFin: '2027-02-28', actif: true }
+      ]);
+      expect(entries[3].legacyAssignmentResolved).toBe(false);
+    });
+
+    it('déclenche un seul recalcul pour une prévision legacy résoluble', async function() {
+      var assignments = {
+        id: [9], membre: [1], tache: [20], heuresAllouees: [14],
+        dateDebut: ['2027-02-01'], dateFin: ['2027-02-28'],
+        modeRepartition: ['uniforme'], actif: [true]
+      };
+      var capacities = {
+        id: [1], membre: [1], date: ['2027-02-08'],
+        capaciteTheorique: [8], capaciteDisponible: [0], disponibiliteRatio: [0]
+      };
+      var fingerprint = planningInputFingerprint(1,
+        [{ id: 9, membre: 1, heuresAllouees: 14, dateDebut: '2027-02-01', dateFin: '2027-02-28', modeRepartition: 'uniforme', actif: true }],
+        [{ id: 1, membre: 1, date: '2027-02-08', capaciteTheorique: 8, capaciteDisponible: 0, disponibiliteRatio: 0 }]);
+      var legacyIsLinked = false;
+      var mockGrist = { docApi: {
+        fetchTable: function(table) {
+          var data = {
+            TaskAssignments: assignments,
+            MemberDailyCapacities: capacities,
+            MemberPlanningState: { id: [1], membre: [1], inputFingerprint: [fingerprint], status: ['idle'] },
+            TimeEntries: { id: [4], membre: [1], tache: [20], date: ['2027-02-08'], affectation: [legacyIsLinked ? 9 : null], heures: [null], feuille: [null] },
+            Feuilles: { id: [] }
+          };
+          return Promise.resolve(data[table] || { id: [] });
+        },
+        applyUserActions: function() { return Promise.resolve({}); }
+      }};
+      var orchestrator = createMemberPlanningOrchestrator(mockGrist);
+      var before = await orchestrator.loadPlanningSyncStatus([1], { todayIso: '2027-01-01' });
+      expect(before[0].legacyReconciliationCount).toBe(1);
+      expect(before[0].stale).toBe(true);
+      legacyIsLinked = true;
+      var after = await orchestrator.loadPlanningSyncStatus([1], { todayIso: '2027-01-01' });
+      expect(after[0].legacyReconciliationCount).toBe(0);
+      expect(after[0].stale).toBe(false);
     });
 
     it('ne marque comme obsolète que le membre dont les capacités ont changé', async function() {

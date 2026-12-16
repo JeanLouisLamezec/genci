@@ -319,6 +319,36 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     });
   }
 
+  /**
+   * Rattache seulement en mémoire les anciennes prévisions créées avant la
+   * colonne `affectation`, lorsque le rattachement est parfaitement certain.
+   */
+  function resolveLegacyTimeEntries(timeEntries, assignments) {
+    var candidates = materializedAssignmentsOnly(assignments).filter(function(assignment) {
+      return assignment && assignment.actif !== false && assignment.active !== false;
+    });
+    var resolvedCount = 0;
+    (timeEntries || []).forEach(function(entry) {
+      if (!entry) return;
+      entry.persistedAssignmentId = entry.assignmentId || null;
+      entry.legacyAssignmentResolved = false;
+      if (entry.assignmentId || entry.feuille || hasExplicitActual(entry)) return;
+      var entryDate = gristDateToIso(entry.date);
+      if (!entryDate || !entry.taskId) return;
+      var matches = candidates.filter(function(assignment) {
+        var start = gristDateToIso(assignment.dateDebut || assignment.startDate);
+        var end = gristDateToIso(assignment.dateFin || assignment.endDate);
+        return Number(assignment.tache || assignment.taskId) === Number(entry.taskId) &&
+          start && end && entryDate >= start && entryDate <= end;
+      });
+      if (matches.length !== 1) return;
+      entry.assignmentId = matches[0].id;
+      entry.legacyAssignmentResolved = true;
+      resolvedCount += 1;
+    });
+    return { entries: timeEntries || [], resolvedCount: resolvedCount };
+  }
+
   function normalizeTargetAssignmentIds(values) {
     if (!Array.isArray(values)) return null;
     var seen = {};
@@ -673,7 +703,8 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       });
     }
 
-    async function loadPlanningSyncStatus(memberIds) {
+    async function loadPlanningSyncStatus(memberIds, statusOptions) {
+      statusOptions = statusOptions || {};
       var uniqueMemberIds = Array.from(new Set((memberIds || []).map(Number).filter(function(id) {
         return Number.isInteger(id) && id > 0;
       })));
@@ -684,7 +715,9 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         tables = await Promise.all([
           grist.docApi.fetchTable('TaskAssignments'),
           grist.docApi.fetchTable('MemberDailyCapacities'),
-          grist.docApi.fetchTable('MemberPlanningState')
+          grist.docApi.fetchTable('MemberPlanningState'),
+          grist.docApi.fetchTable('TimeEntries').catch(function() { return null; }),
+          grist.docApi.fetchTable('Feuilles').catch(function() { return null; })
         ]);
       } catch (error) {
         // Un document pas encore migré ne doit jamais déclencher un recalcul
@@ -697,6 +730,12 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
 
       var assignments = columnarToRows(tables[0]);
       var capacities = columnarToRows(tables[1]);
+      var timeEntries = columnarToRows(tables[3]);
+      var sheetsById = new Map();
+      columnarToRows(tables[4]).forEach(function(sheet) {
+        sheetsById.set(Number(sheet.id), normalizeSheetStatus(sheet.statut));
+      });
+      var todayIso = gristDateToIso(statusOptions.todayIso) || formatDateUTC(new Date());
       var statesByMember = new Map();
       planningStateRows(tables[2]).forEach(function(row) {
         statesByMember.set(Number(row.membre), row);
@@ -705,16 +744,38 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       return uniqueMemberIds.map(function(memberId) {
         var fingerprint = planningInputFingerprint(memberId, assignments, capacities);
         var state = statesByMember.get(memberId) || null;
-        var activeAssignments = assignments.some(function(assignment) {
+        var memberAssignments = assignments.filter(function(assignment) {
           return Number(assignment && assignment.membre) === memberId && assignment.actif !== false;
         });
+        var activeAssignments = materializedAssignmentsOnly(memberAssignments).length > 0;
+        var memberEntries = timeEntries.filter(function(entry) {
+          return Number(entry && entry.membre) === memberId;
+        }).map(function(entry) {
+          var sheetId = entry.feuille || null;
+          var actualHours = nullableHours(entry.heures);
+          return {
+            id: entry.id,
+            assignmentId: entry.affectation || null,
+            taskId: entry.tache || null,
+            date: gristDateToIso(entry.date),
+            feuille: sheetId,
+            sheetStatus: sheetId ? sheetsById.get(Number(sheetId)) || null : null,
+            actualHours: actualHours,
+            hasExplicitActual: hasExplicitActual({ actualHours: actualHours })
+          };
+        });
+        resolveLegacyTimeEntries(memberEntries, memberAssignments);
+        var legacyReconciliationCount = memberEntries.filter(function(entry) {
+          return entry.legacyAssignmentResolved && entry.date && entry.date >= todayIso;
+        }).length;
         return {
           memberId: memberId,
           available: true,
           hasActiveAssignments: activeAssignments,
           fingerprint: fingerprint,
           state: state,
-          stale: activeAssignments && (!state || state.inputFingerprint !== fingerprint)
+          legacyReconciliationCount: legacyReconciliationCount,
+          stale: activeAssignments && (!state || state.inputFingerprint !== fingerprint || legacyReconciliationCount > 0)
         };
       });
     }
@@ -888,6 +949,9 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           }
         }
       }
+      // Les lignes non rattachées ne sont prises en charge que si une unique
+      // affectation active, matérialisable et couvrant la date les explique.
+      resolveLegacyTimeEntries(timeEntries, assignments);
       
       // Charger les capacités du membre
       var capacities = [];
@@ -1647,6 +1711,8 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     function reconciliationToActions(reconciliation, memberId, existingEntriesMap) {
       var capacityActions = [];
       var timeEntryActions = [];
+      var updatedEntryIds = new Set();
+      var deletedEntryIds = new Set((reconciliation.deletes || []).map(function(entry) { return entry.id; }));
       
       // Créations de TimeEntries
       if (reconciliation.creates && reconciliation.creates.length > 0) {
@@ -1692,6 +1758,10 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           if (update.fields.capacityRecordId !== undefined) {
             fields.capaciteJour = update.fields.capacityRecordId;
           }
+          var existingEntry = existingEntriesMap && existingEntriesMap.get(update.id);
+          if (existingEntry && existingEntry.legacyAssignmentResolved && !existingEntry.persistedAssignmentId) {
+            fields.affectation = existingEntry.assignmentId;
+          }
           
           if (Object.keys(fields).length > 0) {
             // Utiliser la revisionPlan déjà calculée par la réconciliation
@@ -1704,8 +1774,28 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
               update.id,
               fields
             ]);
+            updatedEntryIds.add(update.id);
           }
         }
+      }
+
+      // Une ligne legacy peut déjà être égale au plan désiré : dans ce cas la
+      // réconciliation n'a aucune autre colonne à modifier. On persiste quand
+      // même son rattachement, sinon le contrôle d'empreinte la considérerait
+      // indéfiniment comme une anomalie à replanifier.
+      if (existingEntriesMap && typeof existingEntriesMap.forEach === 'function') {
+        existingEntriesMap.forEach(function(entry) {
+          if (!entry || !entry.legacyAssignmentResolved || entry.persistedAssignmentId ||
+              !entry.assignmentId || updatedEntryIds.has(entry.id) || deletedEntryIds.has(entry.id)) {
+            return;
+          }
+          timeEntryActions.push([
+            'UpdateRecord',
+            'TimeEntries',
+            entry.id,
+            { affectation: entry.assignmentId }
+          ]);
+        });
       }
       
       // Suppressions de TimeEntries
@@ -2042,7 +2132,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           };
         }
 
-        if (totalUnplanned > 0) {
+        if (totalUnplanned > 0 && !options.allowPartialPlanning) {
           log('Capacité insuffisante après rechargement: ' + totalUnplanned + 'h non planifiées');
           return {
             success: false,
@@ -2053,6 +2143,13 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
             capacitiesWritten: phases.capacityUpsert.actionsExecuted > 0,
             timeEntriesWritten: false
           };
+        }
+        if (totalUnplanned > 0) {
+          allDiagnostics.push({
+            code: 'PARTIAL_PLANNING_COMMITTED',
+            unplannedHours: totalUnplanned,
+            message: 'Les prévisions incompatibles avec la capacité ont été retirées ; le reliquat reste non planifié.'
+          });
         }
         
         // Vérifier la postcondition
@@ -2615,7 +2712,8 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         // Exécuter le commit
         var commitResult = await commitMember(memberId, preview, {
           todayIso: options.todayIso,
-          expectedFingerprint: preview.fingerprint
+          expectedFingerprint: preview.fingerprint,
+          allowPartialPlanning: true
         });
         
         if (!commitResult.success) {
@@ -2722,7 +2820,8 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       createCapacityRegistry: createCapacityRegistry,
       planningInputFingerprint: planningInputFingerprint,
       sortAssignments: sortAssignments,
-      materializedAssignmentsOnly: materializedAssignmentsOnly
+      materializedAssignmentsOnly: materializedAssignmentsOnly,
+      resolveLegacyTimeEntries: resolveLegacyTimeEntries
     };
   }
   
@@ -2732,6 +2831,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     window.createCapacityRegistry = createCapacityRegistry;
     window.sortAssignments = sortAssignments;
     window.materializedAssignmentsOnly = materializedAssignmentsOnly;
+    window.resolveLegacyTimeEntries = resolveLegacyTimeEntries;
   }
   
   // Export Lot 2 : API publique pour replanification après changement de disponibilité

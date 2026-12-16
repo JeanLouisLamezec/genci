@@ -34,6 +34,7 @@ const MODULES = [
   { path: path.join(CORE_DIR, 'capacity', 'member-daily-capacity-service.js') },
   { path: path.join(CORE_DIR, 'grist', 'grist-planning-adapter.js') },
   { path: path.join(CORE_DIR, 'planning', 'member', 'member-planning-orchestrator.js') },
+  { path: path.join(CORE_DIR, 'planning', 'member', 'availability-replan-queue.js') },
   { path: path.join(CORE_DIR, 'planning', 'gantt', 'gantt-auto-planning-integration.js') },
   { path: path.join(CORE_DIR, 'widget-planning-service.js') }
 ];
@@ -200,6 +201,7 @@ function build(options = {}) {
   var adapter = __require('grist/grist-planning-adapter');
   var widgetPlanningService = __require('widget-planning-service');
   var orchestrator = __require('planning/member/member-planning-orchestrator');
+  var availabilityReplan = __require('planning/member/availability-replan-queue');
   var ganttAutoPlanning = __require('planning/gantt/gantt-auto-planning-integration');
   var rollingLoad = __require('planning/forecast/rolling-load');
   
@@ -207,6 +209,9 @@ function build(options = {}) {
     createWidgetPlanningService: widgetPlanningService.createWidgetPlanningService,
     summarizeGristActions: widgetPlanningService.summarizeGristActions,
     createMemberPlanningOrchestrator: orchestrator.createMemberPlanningOrchestrator,
+    createAvailabilityReplanQueue: availabilityReplan.createAvailabilityReplanQueue,
+    buildAvailabilitySourceSnapshot: availabilityReplan.buildAvailabilitySourceSnapshot,
+    deriveAvailabilitySourceImpacts: availabilityReplan.deriveAvailabilitySourceImpacts,
     isBlockingDiagnostic: adapter.isBlockingDiagnostic,
     createGanttAutoPlanningIntegration: ganttAutoPlanning.createGanttAutoPlanningIntegration,
     rollingLoad: rollingLoad

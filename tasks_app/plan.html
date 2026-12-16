@@ -9116,6 +9116,8 @@ let statusCfg = TF.buildStatusConfig(TF.DEFAULT_STATUSES, 'default'); // #1 : st
 // les rechargements provoqués par le calcul ne redéclenchent aucun travail.
 let planningSyncRunning = false;
 let planningSyncTimer = null;
+let availabilitySourceSnapshot = null;
+let availabilityReplanQueue = null;
 
 // ============================================================================
 // Service de planification (nouveau moteur)
@@ -9268,8 +9270,56 @@ function canRefreshPlanForMember(actor, memberId) {
     Boolean(member && Number(member.responsable) === currentMemberId);
 }
 
+function activePlanningMemberIds() {
+  const ids = new Set();
+  for (const assignment of (S.assignments || [])) {
+    if (assignment.actif === false || assignment.modeRepartition === 'ponctuel') continue;
+    const memberId = Number(assignment.membre);
+    if (Number.isInteger(memberId) && memberId > 0) ids.add(memberId);
+  }
+  return Array.from(ids);
+}
+
+function ensureAvailabilityReplanQueue() {
+  if (availabilityReplanQueue || appMode !== 'grist' || S.demo) return availabilityReplanQueue;
+  const planning = window.TaskFlowPlanning;
+  if (!planning || typeof planning.createAvailabilityReplanQueue !== 'function') return null;
+  availabilityReplanQueue = planning.createAvailabilityReplanQueue(grist, {
+    debounceMs: 350,
+    getCollectiveMemberIds: () => activePlanningMemberIds(),
+    canReplanMember: memberId => {
+      const actor = S.permissionRuntime && S.permissionRuntime.getActor
+        ? S.permissionRuntime.getActor()
+        : null;
+      return canRefreshPlanForMember(actor, memberId);
+    },
+    onStatus: status => {
+      if (status.phase === 'replan-error' || (status.phase === 'replan-end' && (!status.result || !status.result.success))) {
+        console.warn('[Plan] Replanification source incomplète', status);
+      }
+    }
+  });
+  return availabilityReplanQueue;
+}
+
+function registerAvailabilitySourceChanges(sources) {
+  const planning = window.TaskFlowPlanning;
+  if (!planning || typeof planning.buildAvailabilitySourceSnapshot !== 'function' ||
+      typeof planning.deriveAvailabilitySourceImpacts !== 'function') return;
+  const nextSnapshot = planning.buildAvailabilitySourceSnapshot(sources);
+  const impacts = planning.deriveAvailabilitySourceImpacts(availabilitySourceSnapshot, nextSnapshot);
+  availabilitySourceSnapshot = nextSnapshot;
+  if (!impacts.length) return;
+  const queue = ensureAvailabilityReplanQueue();
+  if (!queue) return;
+  if (queue.enqueueImpacts(impacts) > 0) {
+    toast('Mise à jour de disponibilité détectée : replanification en cours.');
+  }
+}
+
 function schedulePlanningSynchronization() {
-  if (appMode !== 'grist' || S.demo || planningSyncRunning || planningSyncTimer) return;
+  if (appMode !== 'grist' || S.demo || planningSyncRunning || planningSyncTimer ||
+      (availabilityReplanQueue && (availabilityReplanQueue.pendingCount() > 0 || availabilityReplanQueue.isRunning()))) return;
   planningSyncTimer = setTimeout(() => {
     planningSyncTimer = null;
     synchronizeVisiblePlanning().catch(error => {
@@ -9295,7 +9345,8 @@ async function synchronizeVisiblePlanning() {
   planningSyncRunning = true;
   try {
     const orchestrator = planning.createMemberPlanningOrchestrator(grist, { logEnabled: true });
-    const statuses = await orchestrator.loadPlanningSyncStatus(memberIds);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const statuses = await orchestrator.loadPlanningSyncStatus(memberIds, { todayIso });
     const staleMemberIds = statuses
       .filter(status => status.available && status.hasActiveAssignments && status.stale)
       .map(status => status.memberId);
@@ -9311,7 +9362,6 @@ async function synchronizeVisiblePlanning() {
       toast('Recalcul de la charge en cours pour prendre en compte des modifications de congés ou d’absence.');
     }
 
-    const todayIso = new Date().toISOString().slice(0, 10);
     for (const memberId of staleMemberIds) {
       const result = await orchestrator.replanMemberAfterAvailabilityChange(
         memberId,
@@ -9968,12 +10018,21 @@ function fmtCell(hr, capP) {
   if (!(hr > 0)) return '<span class="dot">·</span>';
   const pct = capP > 0 ? Math.round(hr / capP * 100) : 0;
   const pctText = capP > 0 && hr > 0 && pct === 0 ? '&lt;1%' : pct + '%';
-  const txt = S.unit === 'pct' && capP > 0 ? pctText : durationText(hr);
-  return '<span class="v" style="background:' + heatBg(hr, capP) + '" title="' + durationWithUnit(hr) + (capP > 0 ? ' · ' + pctText + ' de la capacité' : '') + '">' + txt + '</span>';
+  const outsideCapacity = !(capP > 0);
+  // En vue %, une capacité nulle ne peut pas être convertie en pourcentage.
+  // On l'affiche explicitement comme une charge à replanifier, jamais comme
+  // un mystérieux nombre de jours sans unité (« 0,9 » auparavant).
+  const txt = outsideCapacity
+    ? durationWithUnit(hr) + ' ⚠'
+    : (S.unit === 'pct' ? pctText : durationText(hr));
+  const title = outsideCapacity
+    ? durationWithUnit(hr) + ' planifiées alors que la capacité est nulle — à replanifier'
+    : durationWithUnit(hr) + ' · ' + pctText + ' de la capacité';
+  return '<span class="v' + (outsideCapacity ? ' v-outside-capacity' : '') + '" style="background:' + heatBg(hr, capP) + '" title="' + title + '">' + txt + '</span>';
 }
 // Fond façon heatmap : teinte par seuil, intensité par taux (capP = capacité de la PÉRIODE).
 function heatBg(hr, capP) {
-  if (!(capP > 0)) return 'rgba(59,130,246,0.55)';
+  if (!(capP > 0)) return 'rgba(229,72,77,0.84)';
   const r = hr / capP;
   if (r > 1) return 'rgba(229,72,77,' + Math.min(0.7 + (r - 1) * 0.5, 0.96).toFixed(2) + ')';
   if (r > 0.85) return 'rgba(245,158,11,0.9)';
@@ -10434,25 +10493,7 @@ async function addIndispo(memberId) {
   if (S.demo) { fields.id = (S.dispos || []).reduce((mx, r) => Math.max(mx, r.id || 0), 0) + 1; (S.dispos || (S.dispos = [])).push(fields); buildDispoIndex(); render(); openResource(String(memberId)); return; }
   try {
     await grist.docApi.applyUserActions([['AddRecord', 'Disponibilites', null, fields]]);
-    toast('Indisponibilité ajoutée. Replanification en cours...');
-    await reloadDispos();
-    // LOT 2 : Replanifier le membre après ajout d'indisponibilité
-    if (typeof window.replanMemberAfterAvailabilityChange === 'function') {
-      var affectedStartDate = start;
-      var affectedEndDate = end;
-      var result = await window.replanMemberAfterAvailabilityChange(
-        grist,
-        memberId,
-        affectedStartDate,
-        affectedEndDate,
-        { dryRun: false, todayIso: new Date().toISOString().split('T')[0] }
-      );
-      if (result && result.success) {
-        toast('Replanification réussie : ' + durationWithUnit(result.totals.totalPlannedHours || 0) + ' planifiées');
-      } else {
-        toast('Replanification : ' + (result && result.message ? result.message : 'succès partiel'));
-      }
-    }
+    await loadGrist();
     render();
     openResource(String(memberId));
   } catch (e) {
@@ -10463,28 +10504,8 @@ async function addIndispo(memberId) {
 async function removeIndispo(memberId, rowId) {
   if (S.demo) { S.dispos = (S.dispos || []).filter(r => r.id !== rowId); buildDispoIndex(); render(); openResource(String(memberId)); return; }
   try {
-    // Récupérer les dates de l'indisponibilité avant suppression
-    var indispo = (S.dispos || []).find(function(d) { return d.id === rowId; });
     await grist.docApi.applyUserActions([['RemoveRecord', 'Disponibilites', rowId]]);
-    toast('Indisponibilité supprimée. Replanification en cours...');
-    await reloadDispos();
-    // LOT 2 : Replanifier le membre après suppression d'indisponibilité
-    if (typeof window.replanMemberAfterAvailabilityChange === 'function' && indispo) {
-      var affectedStartDate = secToISO(indispo.dateDebut);
-      var affectedEndDate = secToISO(indispo.dateFin);
-      var result = await window.replanMemberAfterAvailabilityChange(
-        grist,
-        memberId,
-        affectedStartDate,
-        affectedEndDate,
-        { dryRun: false, todayIso: new Date().toISOString().split('T')[0] }
-      );
-      if (result && result.success) {
-        toast('Replanification réussie : ' + durationWithUnit(result.totals.totalPlannedHours || 0) + ' planifiées');
-      } else {
-        toast('Replanification : ' + (result && result.message ? result.message : 'succès partiel'));
-      }
-    }
+    await loadGrist();
     render();
     openResource(String(memberId));
   } catch (e) {
@@ -11448,7 +11469,7 @@ function bindToolbar() {
 async function loadGrist(options = {}) {
   const { preservePlanningPanel = false } = options;
   
-  let [tasks, team, projects, dispos, prog, entries, entites, assignments, timeSettings] = await Promise.all([
+  let [tasks, team, projects, dispos, prog, entries, entites, assignments, timeSettings, plannedUnavailabilities, holidays] = await Promise.all([
     grist.docApi.fetchTable('Tasks'),
     grist.docApi.fetchTable('Team'),
     grist.docApi.fetchTable('Projects'),
@@ -11457,7 +11478,9 @@ async function loadGrist(options = {}) {
     grist.docApi.fetchTable('TimeEntries').catch(() => null),
     grist.docApi.fetchTable('Entites').catch(() => null),
     grist.docApi.fetchTable('TaskAssignments').catch(() => null),
-    grist.docApi.fetchTable('TaskFlowSettings').catch(() => null)
+    grist.docApi.fetchTable('TaskFlowSettings').catch(() => null),
+    grist.docApi.fetchTable('IndisponibilitesPrevisionnelles').catch(() => null),
+    grist.docApi.fetchTable('JoursFeries').catch(() => null)
   ]);
   
   S.demo = false;
@@ -11475,6 +11498,8 @@ async function loadGrist(options = {}) {
   }));
   S.projects = projects ? TF.columnarToRows(projects) : [];
   S.dispos = dispos ? TF.columnarToRows(dispos) : [];
+  S.plannedUnavailabilities = plannedUnavailabilities ? TF.columnarToRows(plannedUnavailabilities) : [];
+  S.holidays = holidays ? TF.columnarToRows(holidays) : [];
   S.programmes = prog ? TF.columnarToRows(prog) : [];
   S.entites = entites ? TF.columnarToRows(entites) : [];
   // #5 : réalisé daté EXACT depuis la Feuille de temps (TimeEntries). Opt-in : actif seulement si la table existe.
@@ -11490,6 +11515,11 @@ async function loadGrist(options = {}) {
   }
   // TaskAssignments : chargement pour la prévisualisation du planning
   S.assignments = assignments ? TF.columnarToRows(assignments) : [];
+  registerAvailabilitySourceChanges({
+    Disponibilites: S.dispos,
+    IndisponibilitesPrevisionnelles: S.plannedUnavailabilities,
+    JoursFeries: S.holidays
+  });
   // loadGrist est aussi rappelé par grist.onRecords. À ce stade S contient les
   // nouvelles données, donc le cache multi-tables utilisé par render doit être
   // invalidé avant tout nouveau calcul de matrice.
