@@ -96,6 +96,126 @@ describe('CRA Data Loader', () => {
         .rejects.toThrow('Table not found');
     });
   });
+
+  describe('lecture REST filtrée par fenêtre CRA', () => {
+    const accessToken = {
+      baseUrl: 'https://grist.example.test/api/docs/doc-1',
+      token: 'read-only-token'
+    };
+
+    afterEach(() => {
+      CraDataLoader.clearScopedRecordCache();
+      delete global.fetch;
+    });
+
+    test('construit une fenêtre de cinq semaines', () => {
+      const monday = new Date(2027, 0, 4).getTime();
+      const dates = CraDataLoader.buildCraWindowDates(monday);
+
+      expect(dates).toHaveLength(35);
+      expect(dates).toContain(Math.floor(Date.UTC(2027, 0, 4) / 1000));
+    });
+
+    test('passe le filtre membre et dates à la lecture REST Grist', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          records: [{ id: 9, fields: { membre: 3, date: 1704067200, heures: 2 } }]
+        })
+      });
+
+      const records = await CraDataLoader.fetchFilteredGristRecords(accessToken, 'TimeEntries', {
+        membre: [3],
+        date: [1704067200]
+      });
+
+      expect(records).toHaveLength(1);
+      const requested = new URL(global.fetch.mock.calls[0][0]);
+      expect(requested.pathname).toBe('/api/docs/doc-1/tables/TimeEntries/records');
+      expect(JSON.parse(requested.searchParams.get('filter'))).toEqual({
+        membre: [3],
+        date: [1704067200]
+      });
+      expect(requested.searchParams.get('auth')).toBe('read-only-token');
+    });
+
+    test('réutilise les jours déjà chargés et ne demande que les nouveaux', async () => {
+      const requestedFilters = [];
+      global.fetch = jest.fn().mockImplementation(async url => {
+        const filter = JSON.parse(new URL(url).searchParams.get('filter'));
+        requestedFilters.push(filter);
+        return {
+          ok: true,
+          json: async () => ({
+            records: filter.date.map((date, index) => ({
+              id: date + index,
+              fields: { membre: 3, date, heures: 1 }
+            }))
+          })
+        };
+      });
+
+      const columns = ['id', 'membre', 'date', 'heures'];
+      const firstDates = [10, 11, 12, 13, 14, 15, 16];
+      const nextDates = [17, 18, 19, 20, 21, 22, 23];
+      const first = await CraDataLoader.fetchWindowedTable({}, accessToken, 'TimeEntries', 3, firstDates, columns);
+      const second = await CraDataLoader.fetchWindowedTable({}, accessToken, 'TimeEntries', 3, firstDates.concat(nextDates), columns);
+
+      expect(first.id).toHaveLength(7);
+      expect(second.id).toHaveLength(14);
+      expect(requestedFilters).toEqual([
+        { membre: [3], date: firstDates },
+        { membre: [3], date: nextDates }
+      ]);
+    });
+
+    test('le snapshot initial évite les fetchTable complets des deux grandes tables', async () => {
+      const token = 'header.eyJ1c2VySWQiOjEwMH0.signature';
+      const fetchTable = jest.fn(async table => {
+        const tables = {
+          Team: { id: [3], nom: ['Alice'], gristUserId: [100] },
+          Entites: { id: [] },
+          Tasks: { id: [], titre: [], projet: [] },
+          Projects: { id: [], nom: [] },
+          Programmes: { id: [] },
+          Feuilles: { id: [], membre: [], semaine: [], statut: [], validePar: [], dateValidation: [], motifRejet: [] },
+          Disponibilites: { id: [] },
+          JoursFeries: { id: [] },
+          TaskAssignments: { id: [], tache: [], membre: [], actif: [] }
+        };
+        return tables[table];
+      });
+      const mockGrist = {
+        docApi: {
+          fetchTable,
+          getAccessToken: jest.fn().mockResolvedValue({
+            baseUrl: 'https://grist.example.test/api/docs/doc-1',
+            token
+          })
+        }
+      };
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ records: [] })
+      });
+
+      CraDataLoader.configure({
+        grist: mockGrist,
+        applySnapshot: () => {},
+        getWindowContext: () => ({
+          memberId: 3,
+          weekStartMs: new Date(2027, 0, 4).getTime()
+        })
+      });
+      const snapshot = await CraDataLoader.fetchCraSnapshot(mockGrist);
+
+      expect(snapshot.raw.timeEntries.id).toEqual([]);
+      expect(snapshot.raw.dailyCapacities.id).toEqual([]);
+      expect(fetchTable).not.toHaveBeenCalledWith('TimeEntries');
+      expect(fetchTable).not.toHaveBeenCalledWith('MemberDailyCapacities');
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+    });
+  });
   
   describe('inspectCraSnapshot (TODO 3)', () => {
     test('retourne ready=true quand toutes les tables obligatoires sont présentes en camelCase', () => {

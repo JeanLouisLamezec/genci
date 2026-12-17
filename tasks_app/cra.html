@@ -10,7 +10,7 @@
 <script src="core/cra/ui/cra-person-filter.js?v=20260830-filter-v2"></script>
 <script src="core/cra/ui/cra-filter-adapter.js?v=20261006-no-milestones"></script>
 <script src="core/cra/controller/cra-time-entry-controller.js?v=20261130-daily-time-limit-v3"></script>
-<script src="core/cra/loader/cra-data-loader.js?v=20261215-shared-holidays-v14"></script>
+<script src="core/cra/loader/cra-data-loader.js?v=20261217-windowed-rest-v1"></script>
 <script src="core/generated/taskflow-planning-browser.js?v=20261215-shared-holidays-v17"></script>
 
 <script src="core/vendor/temporal-polyfill.js?v=20261015-temporal-v1"></script>
@@ -10933,35 +10933,42 @@ function toast(msg, type) {
 }
 
 // ---- Controles ------------------------------------------------------------
-document.getElementById('wPrev').onclick = () => {
+async function reloadCraVisibleWindow(reason) {
+  try {
+    await CraDataLoader.requestCraReload({
+      reason: reason || 'week-navigation',
+      immediate: true,
+      allowSchemaRecovery: false,
+      preserveWindowCache: true
+    });
+  } catch (error) {
+    console.error('[CRA] Navigation de semaine impossible', error);
+  }
+}
+
+document.getElementById('wPrev').onclick = async () => {
   if (S.managerCorrectionSheetId) {
     toast('Navigation bloquée en mode correction manager');
     return;
   }
   S.weekStart = addCivilDays(S.weekStart, -7);
-  buildCraIndexes();
-  if (S.filterManager) S.filterManager.setData({ tasks: S.tasks });
-  render();
+  await reloadCraVisibleWindow('week-previous');
 };
-document.getElementById('wNext').onclick = () => {
+document.getElementById('wNext').onclick = async () => {
   if (S.managerCorrectionSheetId) {
     toast('Navigation bloquée en mode correction manager');
     return;
   }
   S.weekStart = addCivilDays(S.weekStart, 7);
-  buildCraIndexes();
-  if (S.filterManager) S.filterManager.setData({ tasks: S.tasks });
-  render();
+  await reloadCraVisibleWindow('week-next');
 };
-document.getElementById('wNow').onclick = () => {
+document.getElementById('wNow').onclick = async () => {
   if (S.managerCorrectionSheetId) {
     toast('Navigation bloquée en mode correction manager');
     return;
   }
   S.weekStart = mondayOf(Date.now());
-  buildCraIndexes();
-  if (S.filterManager) S.filterManager.setData({ tasks: S.tasks });
-  render();
+  await reloadCraVisibleWindow('week-current');
 };
 document.getElementById('tabSeg').querySelectorAll('button').forEach(b => b.onclick = () => { S.tab = b.dataset.t; render(); });
 
@@ -12601,9 +12608,21 @@ async function initGrist() {
       grist: grist,
       bootstrap: typeof TaskFlowBootstrap !== 'undefined' ? TaskFlowBootstrap : null,
       isReadOnly: TF.isReadOnly,
+      getWindowContext: function() {
+        return {
+          memberId: S.selectedPersonId || S.currentUserMemberId || null,
+          weekStartMs: S.weekStart || mondayOf(Date.now())
+        };
+      },
       applySnapshot: function(normalized, metadata) {
         // PHASE 3 : Application atomique avec initialisation défensive
+        // Le rechargement de fenêtre ne doit pas renvoyer un manager vers sa
+        // propre feuille lorsqu'il consulte déjà un collaborateur.
+        const previouslySelectedPersonId = S.selectedPersonId;
         Object.assign(S, normalized);
+        if (previouslySelectedPersonId && (S.team || []).some(member => member.id === previouslySelectedPersonId)) {
+          S.selectedPersonId = previouslySelectedPersonId;
+        }
 
         // Les services CRA existants consomment une capacité résolue. La
         // donnée Grist n'est pas modifiée : une valeur absente conserve la

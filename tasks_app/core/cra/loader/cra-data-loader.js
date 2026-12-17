@@ -45,6 +45,9 @@ const loaderConfig = {
   grist: null,
   bootstrap: null,
   isReadOnly: () => false,
+  // Contexte de la grille visible. Le chargeur l'utilise pour borner les deux
+  // tables volumineuses avant leur transfert depuis Grist.
+  getWindowContext: null,
   applySnapshot: null,
   showLoading: null,
   showError: null,
@@ -72,6 +75,10 @@ function configure(options) {
   
   if (typeof loaderConfig.isReadOnly !== 'function') {
     loaderConfig.isReadOnly = () => false;
+  }
+
+  if (typeof loaderConfig.getWindowContext !== 'function') {
+    loaderConfig.getWindowContext = () => ({});
   }
 }
 
@@ -353,6 +360,165 @@ async function fetchRequiredTable(grist, tableName) {
   return await grist.docApi.fetchTable(tableName);
 }
 
+// ============================================================================
+// FENETRE CRA : LECTURE REST FILTREE ET CACHEE
+// ============================================================================
+
+const CRA_WINDOW_WEEKS_BEFORE = 2;
+const CRA_WINDOW_WEEKS_AFTER = 2;
+
+// Cache volontairement en mémoire du widget : aucune donnée de CRA n'est
+// persistée dans le navigateur. Une navigation d'une semaine ne télécharge
+// ainsi que la semaine qui entre dans la fenêtre S-2..S+2.
+const scopedRecordCache = {
+  TimeEntries: new Map(),
+  MemberDailyCapacities: new Map()
+};
+
+function clearScopedRecordCache() {
+  Object.keys(scopedRecordCache).forEach(tableId => scopedRecordCache[tableId].clear());
+}
+
+function normalizePositiveId(value) {
+  const numeric = Number(value);
+  return Number.isInteger(numeric) && numeric > 0 ? numeric : null;
+}
+
+function gristDateMsForOffset(weekStartMs, offset) {
+  const calendar = typeof globalThis !== 'undefined' && globalThis.TaskFlowCra && globalThis.TaskFlowCra.calendar;
+  if (calendar && typeof calendar.isoDateFromEpochMs === 'function') {
+    const isoDate = calendar.isoDateFromEpochMs(weekStartMs);
+    const nextIsoDate = isoDate && calendar.addDays(isoDate, offset);
+    // Les lignes récentes du CRA/planning écrivent les dates Grist à minuit
+    // UTC. Conserver cette convention est indispensable au filtre d'égalité
+    // REST ; minuit Europe/Paris décalerait la valeur d'une ou deux heures.
+    return nextIsoDate ? calendar.epochMsAtUtcMidnight(nextIsoDate) : null;
+  }
+  const date = new Date(weekStartMs);
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate() + offset);
+}
+
+function buildCraWindowDates(weekStartMs, beforeWeeks = CRA_WINDOW_WEEKS_BEFORE, afterWeeks = CRA_WINDOW_WEEKS_AFTER) {
+  const start = Number(weekStartMs);
+  if (!Number.isFinite(start)) return [];
+  const dates = [];
+  const firstDay = -7 * beforeWeeks;
+  const lastDay = (7 * afterWeeks) + 6;
+  for (let offset = firstDay; offset <= lastDay; offset += 1) {
+    const midnight = gristDateMsForOffset(start, offset);
+    if (Number.isFinite(midnight)) dates.push(Math.floor(midnight / 1000));
+  }
+  return dates;
+}
+
+function columnarFromRecords(records, columns) {
+  const output = {};
+  (columns || []).forEach(column => { output[column] = []; });
+  const rows = Array.isArray(records) ? records : [];
+  rows.forEach(record => {
+    const fields = record && record.fields ? record.fields : {};
+    (columns || []).forEach(column => {
+      output[column].push(column === 'id' ? record.id : (fields[column] ?? null));
+    });
+  });
+  return output;
+}
+
+function cacheForMember(tableId, memberId) {
+  const tableCache = scopedRecordCache[tableId];
+  if (!tableCache) throw new Error('Cache CRA inconnu: ' + tableId);
+  if (!tableCache.has(memberId)) tableCache.set(memberId, new Map());
+  return tableCache.get(memberId);
+}
+
+async function getReadOnlyAccessToken(grist) {
+  if (!grist || !grist.docApi || typeof grist.docApi.getAccessToken !== 'function') {
+    throw new Error('Jeton REST Grist indisponible');
+  }
+  const token = await grist.docApi.getAccessToken({ readOnly: true });
+  if (!token || !token.baseUrl || !token.token) {
+    throw new Error('Jeton REST Grist invalide');
+  }
+  return token;
+}
+
+async function fetchFilteredGristRecords(accessToken, tableId, filter) {
+  if (typeof fetch !== 'function') throw new Error('fetch indisponible pour la lecture REST Grist');
+  const query = new URLSearchParams({
+    auth: accessToken.token,
+    filter: JSON.stringify(filter)
+  });
+  const url = accessToken.baseUrl + '/tables/' + encodeURIComponent(tableId) + '/records?' + query.toString();
+  const response = await fetch(url, {
+    headers: { 'X-Requested-With': 'XMLHttpRequest' }
+  });
+  if (!response.ok) {
+    throw new Error('Lecture REST Grist impossible pour ' + tableId + ' (' + response.status + ')');
+  }
+  const payload = await response.json();
+  if (!payload || !Array.isArray(payload.records)) {
+    throw new Error('Réponse REST Grist invalide pour ' + tableId);
+  }
+  return payload.records;
+}
+
+async function fetchWindowedTable(grist, accessToken, tableId, memberId, dates, columns) {
+  const cache = cacheForMember(tableId, memberId);
+  const wantedDates = Array.from(new Set((dates || []).map(Number).filter(Number.isFinite)));
+  const missingDates = wantedDates.filter(date => !cache.has(String(date)));
+
+  if (missingDates.length > 0) {
+    const records = await fetchFilteredGristRecords(accessToken, tableId, {
+      membre: [memberId],
+      date: missingDates
+    });
+    const byDate = new Map();
+    records.forEach(record => {
+      const rawDate = record && record.fields ? Number(record.fields.date) : NaN;
+      if (!Number.isFinite(rawDate)) return;
+      const key = String(rawDate);
+      if (!byDate.has(key)) byDate.set(key, []);
+      byDate.get(key).push(record);
+    });
+    missingDates.forEach(date => cache.set(String(date), byDate.get(String(date)) || []));
+  }
+
+  // Conserver strictement la fenêtre active. Le cache accélère les flèches
+  // adjacentes sans devenir un historique complet au fil de la navigation.
+  const wantedKeys = new Set(wantedDates.map(String));
+  Array.from(cache.keys()).forEach(key => {
+    if (!wantedKeys.has(key)) cache.delete(key);
+  });
+
+  const records = wantedDates.flatMap(date => cache.get(String(date)) || []);
+  return columnarFromRecords(records, columns);
+}
+
+function resolveScopedMemberId(teamData, currentUser, requestedMemberId) {
+  const requested = normalizePositiveId(requestedMemberId);
+  if (requested) return requested;
+  const team = columnarToRows(teamData).map(member => ({
+    id: member.id,
+    nom: member.nom,
+    email: member.email,
+    gristUserId: member.gristUserId,
+    actif: member.actif !== false
+  }));
+  const identityModule = getIdentityAssociationModule();
+  if (identityModule && typeof identityModule.resolveActorIdentity === 'function') {
+    const identity = identityModule.resolveActorIdentity({
+      team,
+      currentGristUserId: currentUser?.userId ?? null,
+      currentEmail: currentUser?.email ?? null
+    });
+    const resolved = normalizePositiveId(identity && identity.memberId);
+    if (resolved) return resolved;
+  }
+  return normalizePositiveId(currentUser && currentUser.userId)
+    ? normalizePositiveId((team.find(member => Number(member.gristUserId) === Number(currentUser.userId)) || {}).id)
+    : null;
+}
+
 /**
  * Définition des tables CRA (TODO 3)
  */
@@ -448,38 +614,90 @@ const CRA_TABLES = {
  * - Compte des entrées par table
  * - Diagnostics en cas d'erreur
  */
-async function fetchCraSnapshot(grist) {
+async function fetchCraSnapshot(grist, options) {
+  const opts = options || {};
   const startedAt = performance.now();
   
   perfLog('fetch.start', { phase: 'load' });
-  
-  const [
-    team,
-    entites,
-    tasks,
-    projects,
-    programmes,
-    timeEntries,
-    feuilles,
-    disponibilites,
-    holidays,
-    assignments,
-    dailyCapacities,
-    currentUser
-  ] = await Promise.all([
-    fetchRequiredTable(grist, 'Team'),
+
+  // Les données de structure sont peu volumineuses. On les garde en lecture
+  // parallèle complète, pendant que Team + identité permettent de déterminer
+  // le membre de la fenêtre CRA.
+  const staticTablesPromise = Promise.all([
     fetchOptionalTable(grist, 'Entites'),
     fetchRequiredTable(grist, 'Tasks'),
     fetchRequiredTable(grist, 'Projects'),
     fetchOptionalTable(grist, 'Programmes'),
-    fetchRequiredTable(grist, 'TimeEntries'),
     fetchRequiredTable(grist, 'Feuilles'),
     fetchOptionalTable(grist, 'Disponibilites'),
     fetchOptionalTable(grist, 'JoursFeries'),
-    fetchRequiredTable(grist, 'TaskAssignments'),
-    fetchRequiredTable(grist, 'MemberDailyCapacities'),
+    fetchRequiredTable(grist, 'TaskAssignments')
+  ]);
+
+  const [team, currentUser] = await Promise.all([
+    fetchRequiredTable(grist, 'Team'),
     getCurrentGristUser(grist)
   ]);
+
+  let requestedWindow = {};
+  try {
+    requestedWindow = opts.windowContext || loaderConfig.getWindowContext?.() || {};
+  } catch (error) {
+    console.warn('[CRA] Contexte de fenêtre indisponible, chargement complet', error);
+  }
+  const scopedMemberId = resolveScopedMemberId(team, currentUser, requestedWindow.memberId);
+  const scopedDates = buildCraWindowDates(requestedWindow.weekStartMs);
+  const canUseWindow = scopedMemberId !== null && scopedDates.length > 0;
+
+  let timeEntries;
+  let dailyCapacities;
+  let loadMode = 'full-fallback';
+  if (canUseWindow) {
+    try {
+      const accessToken = await getReadOnlyAccessToken(grist);
+      [timeEntries, dailyCapacities] = await Promise.all([
+        fetchWindowedTable(
+          grist,
+          accessToken,
+          'TimeEntries',
+          scopedMemberId,
+          scopedDates,
+          CRA_TABLES.timeEntries.columns
+        ),
+        fetchWindowedTable(
+          grist,
+          accessToken,
+          'MemberDailyCapacities',
+          scopedMemberId,
+          scopedDates,
+          CRA_TABLES.dailyCapacities.columns
+        )
+      ]);
+      loadMode = 'window-rest';
+    } catch (error) {
+      // Compatibilité avec une instance Grist qui ne proposerait pas la
+      // lecture REST documentée. Le CRA reste fonctionnel, sans optimisation.
+      console.warn('[CRA] Lecture REST filtrée indisponible, repli complet', error);
+    }
+  }
+
+  if (!timeEntries || !dailyCapacities) {
+    [timeEntries, dailyCapacities] = await Promise.all([
+      fetchRequiredTable(grist, 'TimeEntries'),
+      fetchRequiredTable(grist, 'MemberDailyCapacities')
+    ]);
+  }
+
+  const [
+    entites,
+    tasks,
+    projects,
+    programmes,
+    feuilles,
+    disponibilites,
+    holidays,
+    assignments
+  ] = await staticTablesPromise;
   
   const fetchDuration = performance.now() - startedAt;
   
@@ -500,6 +718,7 @@ async function fetchCraSnapshot(grist) {
   perfLog('fetch.complete', {
     phase: 'load',
     durationMs: Math.round(fetchDuration),
+    mode: loadMode,
     tables: counts
   });
   
@@ -510,6 +729,12 @@ async function fetchCraSnapshot(grist) {
     assignmentCount: counts.assignments,
     sheetCount: counts.feuilles,
     capacityCount: counts.dailyCapacities,
+    mode: loadMode,
+    window: canUseWindow ? {
+      memberId: scopedMemberId,
+      dayCount: scopedDates.length,
+      cache: loadMode === 'window-rest'
+    } : null,
     durationMs: Math.round(fetchDuration)
   });
   
@@ -923,7 +1148,9 @@ async function ensureCraReadyAndLoad(options) {
   let fetchError = null;
   
   try {
-    fetched = await fetchCraSnapshot(loaderConfig.grist);
+    fetched = await fetchCraSnapshot(loaderConfig.grist, {
+      windowContext: opts.windowContext
+    });
   } catch (error) {
     fetchError = error;
     const classified = classifyFetchError(error, 'unknown');
@@ -1000,7 +1227,9 @@ async function ensureCraReadyAndLoad(options) {
   
   await schemaRecoveryInProgress;
   
-  const repaired = await fetchCraSnapshot(loaderConfig.grist);
+  const repaired = await fetchCraSnapshot(loaderConfig.grist, {
+    windowContext: opts.windowContext
+  });
   const repairedInspection = inspectCraSnapshot(repaired.raw);
   
   if (!repairedInspection.ready) {
@@ -1054,13 +1283,21 @@ function rejectReloadWaiters(error) {
 function requestCraReload(options) {
   const opts = options || {};
   const reason = opts.reason || 'unknown';
+
+  // Toute mutation externe peut avoir modifié une ligne déjà en cache. La
+  // navigation de semaine est la seule opération qui garde explicitement le
+  // cache, afin de ne demander que les sept nouveaux jours.
+  if (opts.preserveWindowCache !== true) {
+    clearScopedRecordCache();
+  }
   
   const generation = ++requestedGeneration;
   
   pendingRequest = {
     generation,
     reason,
-    allowSchemaRecovery: opts.allowSchemaRecovery === true
+    allowSchemaRecovery: opts.allowSchemaRecovery === true,
+    windowContext: opts.windowContext || null
   };
   
   const waiter = createReloadWaiter();
@@ -1099,7 +1336,8 @@ async function runReloadLoop() {
         const loaded = await loadCraSnapshotForReason(
           request.reason,
           {
-            allowSchemaRecovery: request.allowSchemaRecovery
+            allowSchemaRecovery: request.allowSchemaRecovery,
+            windowContext: request.windowContext
           }
         );
         
@@ -1157,7 +1395,8 @@ async function loadCraSnapshotForReason(reason, options) {
   try {
     const snapshot = await ensureCraReadyAndLoad({
       reason,
-      allowSchemaRecovery: options?.allowSchemaRecovery
+      allowSchemaRecovery: options?.allowSchemaRecovery,
+      windowContext: options?.windowContext
     });
     
     perfLog('load.ready', {
@@ -1218,6 +1457,11 @@ const CraDataLoader = {
   
   fetchOptionalTable,
   fetchRequiredTable,
+  buildCraWindowDates,
+  columnarFromRecords,
+  fetchFilteredGristRecords,
+  fetchWindowedTable,
+  clearScopedRecordCache,
   getCurrentGristUser,
   fetchCraSnapshot,
   
@@ -1255,11 +1499,13 @@ const CraDataLoader = {
     reloadTimer = null;
     reloadWaiters = [];
     schemaRecoveryInProgress = null;
+    clearScopedRecordCache();
     clearTimeout(reloadTimer);
     
     loaderConfig.grist = null;
     loaderConfig.bootstrap = null;
     loaderConfig.isReadOnly = () => false;
+    loaderConfig.getWindowContext = null;
     loaderConfig.applySnapshot = null;
     loaderConfig.showLoading = null;
     loaderConfig.showError = null;
