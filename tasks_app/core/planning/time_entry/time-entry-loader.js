@@ -140,28 +140,44 @@ function normalizeTimeEntry(rawEntry, feuillesById) {
 /**
  * Charge et normalise toutes les TimeEntries
  * @param {Object} grist - API Grist
- * @param {Object} options - Options
+ * @param {Object} options - Options. `feuillesTable` et `timeEntriesTable`
+ *   permettent au Plan de partager son snapshot Grist déjà chargé, sans
+ *   relire les deux tables volumineuses.
  * @returns {Promise<Object>} { entries, feuillesById, diagnostics }
  */
 async function loadTimeEntries(grist, options) {
   const opts = options || {};
   const memberId = opts.memberId; // Filtrer par membre si spécifié
+  const hasSnapshotFeuilles = Object.prototype.hasOwnProperty.call(opts, 'feuillesTable');
+  const hasSnapshotEntries = Object.prototype.hasOwnProperty.call(opts, 'timeEntriesTable');
   
   const diagnostics = [];
   
   // Charger les feuilles en premier pour résoudre les statuts
   let feuillesTable;
-  try {
-    feuillesTable = await grist.docApi.fetchTable('Feuilles');
-  } catch (e) {
+  if (hasSnapshotFeuilles) {
+    feuillesTable = opts.feuillesTable;
+  } else {
+    try {
+      feuillesTable = await grist.docApi.fetchTable('Feuilles');
+    } catch (e) {
+      return {
+        entries: [],
+        feuillesById: {},
+        diagnostics: [{
+          code: 'TABLE_MISSING',
+          table: 'Feuilles',
+          error: e.message
+        }]
+      };
+    }
+  }
+
+  if (!feuillesTable) {
     return {
       entries: [],
       feuillesById: {},
-      diagnostics: [{
-        code: 'TABLE_MISSING',
-        table: 'Feuilles',
-        error: e.message
-      }]
+      diagnostics: [{ code: 'TABLE_MISSING', table: 'Feuilles' }]
     };
   }
   
@@ -180,17 +196,29 @@ async function loadTimeEntries(grist, options) {
   
   // Charger les TimeEntries
   let timeEntriesTable;
-  try {
-    timeEntriesTable = await grist.docApi.fetchTable('TimeEntries');
-  } catch (e) {
+  if (hasSnapshotEntries) {
+    timeEntriesTable = opts.timeEntriesTable;
+  } else {
+    try {
+      timeEntriesTable = await grist.docApi.fetchTable('TimeEntries');
+    } catch (e) {
+      return {
+        entries: [],
+        feuillesById: {},
+        diagnostics: [{
+          code: 'TABLE_MISSING',
+          table: 'TimeEntries',
+          error: e.message
+        }]
+      };
+    }
+  }
+
+  if (!timeEntriesTable) {
     return {
       entries: [],
       feuillesById: {},
-      diagnostics: [{
-        code: 'TABLE_MISSING',
-        table: 'TimeEntries',
-        error: e.message
-      }]
+      diagnostics: [{ code: 'TABLE_MISSING', table: 'TimeEntries' }]
     };
   }
   

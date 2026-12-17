@@ -9104,6 +9104,10 @@ const S = {
   horizon: TaskFlowTimePeriods.defaultHorizon(localStorage.getItem('taskflow_plan_view') || 'week'),
   groupBy: 'person', unit: 'pct', includeDone: false, derive: true, mode: 'prevu', workdays: false, allocUnit: 'time',
   timeSettings: TaskFlowTimeSettings.normalizeSettings(),
+  // Snapshot brut partagé entre le chargement principal, le loader des
+  // TimeEntries et l'index canonique. Il est volontairement éphémère : toute
+  // mutation explicite ou notification Grist le remplace.
+  planTableSnapshot: null,
   demo: false, timeline: false,
   filters: { assignee: [], team: [], project: [], task: [] },
   filterManager: null,
@@ -9196,11 +9200,13 @@ let lastCanonState = null; // Pour détecter les changements nécessitant une re
 // Les données canoniques proviennent de plusieurs tables Grist et doivent être
 // rechargées après chaque notification de données. Réinitialiser uniquement
 // l'index laisserait canonData pointer vers d'anciennes TimeEntries/affectations.
-function invalidateCanonData() {
+function invalidateCanonData(options) {
+  const preserveSnapshot = Boolean(options && options.preserveSnapshot);
   canonData = null;
   canonPlanIndex = null;
   rollingLoadIndex = null;
   lastCanonState = null;
+  if (!preserveSnapshot) S.planTableSnapshot = null;
 }
 
 /**
@@ -9808,7 +9814,9 @@ async function loadCanonDataForRender() {
       filters: S.filters || {}
     };
     
-    canonData = await PlanCanonAdapter.loadCanonData(grist, state);
+    canonData = await PlanCanonAdapter.loadCanonData(grist, state, {
+      tables: S.planTableSnapshot || undefined
+    });
     
     // Construire l'index pour la fenêtre et les filtres courants
     rebuildCanonPlanIndex();
@@ -11482,8 +11490,9 @@ function bindToolbar() {
 
 async function loadGrist(options = {}) {
   const { preservePlanningPanel = false } = options;
+  const loadStartedAt = performance.now();
   
-  let [tasks, team, projects, dispos, prog, entries, entites, assignments, timeSettings, plannedUnavailabilities, holidays] = await Promise.all([
+  let [tasks, team, projects, dispos, prog, entries, entites, assignments, timeSettings, plannedUnavailabilities, holidays, feuilles, dailyCapacities] = await Promise.all([
     grist.docApi.fetchTable('Tasks'),
     grist.docApi.fetchTable('Team'),
     grist.docApi.fetchTable('Projects'),
@@ -11494,8 +11503,11 @@ async function loadGrist(options = {}) {
     grist.docApi.fetchTable('TaskAssignments').catch(() => null),
     grist.docApi.fetchTable('TaskFlowSettings').catch(() => null),
     grist.docApi.fetchTable('IndisponibilitesPrevisionnelles').catch(() => null),
-    grist.docApi.fetchTable('JoursFeries').catch(() => null)
+    grist.docApi.fetchTable('JoursFeries').catch(() => null),
+    grist.docApi.fetchTable('Feuilles').catch(() => null),
+    grist.docApi.fetchTable('MemberDailyCapacities').catch(() => null)
   ]);
+  const tablesLoadedAt = performance.now();
   
   S.demo = false;
   appMode = 'grist';
@@ -11518,7 +11530,10 @@ async function loadGrist(options = {}) {
   S.entites = entites ? TF.columnarToRows(entites) : [];
   // #5 : réalisé daté EXACT depuis la Feuille de temps (TimeEntries). Opt-in : actif seulement si la table existe.
   // Utilisation du loader commun pour normaliser les données (contrat Plan/CRA unifié)
-  const timeEntriesResult = entries ? await TaskFlowTimeEntryLoader.loadTimeEntries(grist) : { entries: [], feuillesById: {}, diagnostics: [] };
+  const timeEntriesResult = entries ? await TaskFlowTimeEntryLoader.loadTimeEntries(grist, {
+    timeEntriesTable: entries,
+    feuillesTable: feuilles
+  }) : { entries: [], feuillesById: {}, diagnostics: [] };
   S.entries = timeEntriesResult.entries;
   S.feuillesById = timeEntriesResult.feuillesById;
   S.hasEntries = !!(entries && S.entries.length);
@@ -11537,7 +11552,25 @@ async function loadGrist(options = {}) {
   // loadGrist est aussi rappelé par grist.onRecords. À ce stade S contient les
   // nouvelles données, donc le cache multi-tables utilisé par render doit être
   // invalidé avant tout nouveau calcul de matrice.
-  invalidateCanonData();
+  S.planTableSnapshot = {
+    Team: team,
+    TaskAssignments: assignments,
+    Tasks: tasks,
+    Projects: projects,
+    Programmes: prog,
+    TimeEntries: entries,
+    MemberDailyCapacities: dailyCapacities,
+    Feuilles: feuilles,
+    TaskFlowSettings: timeSettings
+  };
+  invalidateCanonData({ preserveSnapshot: true });
+  console.info('[Plan data] Snapshot partagé prêt', {
+    fetchMs: Math.round(tablesLoadedAt - loadStartedAt),
+    normalizeMs: Math.round(performance.now() - tablesLoadedAt),
+    timeEntryCount: entries && Array.isArray(entries.id) ? entries.id.length : 0,
+    capacityCount: dailyCapacities && Array.isArray(dailyCapacities.id) ? dailyCapacities.id.length : 0,
+    sharedSnapshot: true
+  });
   // Programme = opt-in : actif seulement si la colonne Projects.programme (ou portefeuille) existe. Sinon le groupement propose l'activation.
   S.hasProg = !!(projects && (('programme' in projects) || ('portefeuille' in projects)) && prog);
   
@@ -11647,6 +11680,7 @@ async function loadDemo() {
 
   appMode = 'demo';
   S.demo = true;
+  S.planTableSnapshot = null;
   const day = 86400000, today = new Date(); today.setHours(0, 0, 0, 0);
   const g = (n) => Math.floor((today.getTime() + n * day) / 1000); // n jours depuis aujourd'hui -> Unix s
   const isoD = (n) => new Date(today.getTime() + n * day).toISOString().slice(0, 10);

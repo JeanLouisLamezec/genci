@@ -33,11 +33,26 @@ var TaskFlowTimeSettings = (typeof globalThis !== 'undefined' && globalThis.Task
  * Charge et normalise les données Grist pour l'agrégation canonique
  * @param {Object} grist - API Grist
  * @param {Object} state - État actuel du widget (S)
+ * @param {Object} [options] - `tables` : snapshot Grist déjà chargé par le
+ *   Plan. Son usage évite de relire les tables lors du premier rendu.
  * @returns {Promise<Object>} Données normalisées pour buildPlanPeriodIndex
  */
-async function loadCanonData(grist, state) {
-  // Charger toutes les tables nécessaires
-  var tables = await Promise.all([
+async function loadCanonData(grist, state, options) {
+  var snapshot = options && options.tables;
+  // Pendant le chargement initial, le widget dispose déjà de ces tables. Les
+  // relire ici coûtait notamment deux transferts complets supplémentaires de
+  // TimeEntries. Les appels autonomes conservent le comportement historique.
+  var tables = snapshot ? [
+    snapshot.Team,
+    snapshot.TaskAssignments,
+    snapshot.Tasks,
+    snapshot.Projects,
+    snapshot.Programmes,
+    snapshot.TimeEntries,
+    snapshot.MemberDailyCapacities,
+    snapshot.Feuilles,
+    snapshot.TaskFlowSettings
+  ] : await Promise.all([
     grist.docApi.fetchTable('Team'),
     grist.docApi.fetchTable('TaskAssignments'),
     grist.docApi.fetchTable('Tasks'),
@@ -51,14 +66,15 @@ async function loadCanonData(grist, state) {
     }).catch(function() { return null; })
   ]);
   
-  var teamTable = tables[0];
-  var assignmentsTable = tables[1];
-  var tasksTable = tables[2];
-  var projectsTable = tables[3];
-  var programmesTable = tables[4];
-  var timeEntriesTable = tables[5];
-  var capacitiesTable = tables[6];
-  var feuillesTable = tables[7];
+  var emptyTable = { id: [] };
+  var teamTable = tables[0] || emptyTable;
+  var assignmentsTable = tables[1] || emptyTable;
+  var tasksTable = tables[2] || emptyTable;
+  var projectsTable = tables[3] || emptyTable;
+  var programmesTable = tables[4] || emptyTable;
+  var timeEntriesTable = tables[5] || emptyTable;
+  var capacitiesTable = tables[6] || emptyTable;
+  var feuillesTable = tables[7] || emptyTable;
   var timeSettingsTable = tables[8];
   var documentTimeSettings = TaskFlowTimeSettings.normalizeSettings(
     timeSettingsTable ? columnarToRows(timeSettingsTable)[0] : null

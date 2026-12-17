@@ -398,6 +398,43 @@ describe('PlanCanonAdapter - loadCanonData (mock)', function() {
       assert.strictEqual(data.team[0].capaciteHebdo, 40);
     });
   });
+
+  it('réutilise le snapshot du Plan sans relire les tables Grist', function() {
+    var sourceGrist = createMockGrist();
+    sourceGrist.setTable('Team', [{ id: 1, nom: 'Alice', capaciteHebdo: 35, actif: true }]);
+    sourceGrist.setTable('TaskAssignments', []);
+    sourceGrist.setTable('Tasks', []);
+    sourceGrist.setTable('Projects', []);
+    sourceGrist.setTable('Programmes', []);
+    sourceGrist.setTable('TimeEntries', []);
+    sourceGrist.setTable('MemberDailyCapacities', []);
+    sourceGrist.setTable('Feuilles', []);
+    sourceGrist.setTable('TaskFlowSettings', []);
+
+    var snapshot = {
+      Team: sourceGrist.docApi.fetchTable('Team'),
+      TaskAssignments: sourceGrist.docApi.fetchTable('TaskAssignments'),
+      Tasks: sourceGrist.docApi.fetchTable('Tasks'),
+      Projects: sourceGrist.docApi.fetchTable('Projects'),
+      Programmes: sourceGrist.docApi.fetchTable('Programmes'),
+      TimeEntries: sourceGrist.docApi.fetchTable('TimeEntries'),
+      MemberDailyCapacities: sourceGrist.docApi.fetchTable('MemberDailyCapacities'),
+      Feuilles: sourceGrist.docApi.fetchTable('Feuilles'),
+      TaskFlowSettings: sourceGrist.docApi.fetchTable('TaskFlowSettings')
+    };
+    var noReadGrist = {
+      docApi: {
+        fetchTable: function() {
+          throw new Error('Aucune relecture Grist ne doit être effectuée');
+        }
+      }
+    };
+
+    return PlanCanonAdapter.loadCanonData(noReadGrist, {}, { tables: snapshot }).then(function(data) {
+      assert.strictEqual(data.team.length, 1);
+      assert.strictEqual(data.team[0].nom, 'Alice');
+    });
+  });
 });
 
 describe('PlanCanonAdapter - projection glissante', function() {

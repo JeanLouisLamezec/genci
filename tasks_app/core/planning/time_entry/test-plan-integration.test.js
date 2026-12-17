@@ -8,6 +8,34 @@
 const TimeEntryLoader = require('./time-entry-loader.js');
 
 describe('Intégration Plan — Temps réel', () => {
+  test('réutilise le snapshot du Plan sans relire TimeEntries ni Feuilles', async () => {
+    const feuillesTable = {
+      id: [1], membre: [2], semaine: [1704067200], statut: ['brouillon']
+    };
+    const timeEntriesTable = {
+      id: [1], affectation: [9], tache: [10], membre: [2], date: [1704067200],
+      heuresPrevues: [7], heures: [null], feuille: [1]
+    };
+    let fetchCount = 0;
+    const mockGrist = {
+      docApi: {
+        fetchTable: async () => {
+          fetchCount += 1;
+          throw new Error('Une lecture Grist ne doit pas être nécessaire');
+        }
+      }
+    };
+
+    const result = await TimeEntryLoader.loadTimeEntries(mockGrist, {
+      feuillesTable,
+      timeEntriesTable
+    });
+
+    expect(fetchCount).toBe(0);
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0].sheetStatus).toBe('draft');
+  });
+
   test('Plan lit les TimeEntries via le loader (35h prévues)', async () => {
     // Mock Grist avec 5 TimeEntries de 7h
     const mockGrist = {
