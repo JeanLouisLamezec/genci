@@ -9285,6 +9285,23 @@ function effectiveCraDisplayedHours(entry) {
   return hasExplicitCraActual(entry) ? effectiveCraActualHours(entry) : effectiveCraPlannedHours(entry);
 }
 
+// Une prévision ne représente jamais une charge sur une journée sans
+// capacité. Le moteur la réconcilie ensuite vers un jour ouvré ; cette garde
+// de restitution empêche que le CRA la compte entre le changement du
+// calendrier et cette réconciliation. Le réel explicite reste visible.
+function isForecastBlockedDay(dayMs, personId) {
+  return Boolean(dayAvailabilityInfo(dayMs, personId).isFullDay);
+}
+
+function effectiveCraDisplayedHoursForDay(entry, dayMs, personId) {
+  if (hasExplicitCraActual(entry)) return effectiveCraActualHours(entry);
+  return isForecastBlockedDay(dayMs, personId) ? 0 : effectiveCraPlannedHours(entry);
+}
+
+function effectiveCraPlannedHoursForDay(entry, dayMs, personId) {
+  return isForecastBlockedDay(dayMs, personId) ? 0 : effectiveCraPlannedHours(entry);
+}
+
 // PHASE 5 : Helper pour obtenir l'état d'affichage d'une cellule
 function getCellDisplayState(taskId, dayMs, personId) {
   const entries = cellEntries(taskId, dayMs, personId);
@@ -9359,7 +9376,9 @@ function getCellDisplayState(taskId, dayMs, personId) {
 // PHASE 5 : Heures affichées pour une cellule (proposition ou réalisé)
 function cellDisplayedHours(taskId, dayMs, personId) {
   const state = getCellDisplayState(taskId, dayMs, personId);
-  return state.displayedHours;
+  return state.hasExplicitActual || !isForecastBlockedDay(dayMs, personId)
+    ? state.displayedHours
+    : 0;
 }
 
 // PHASE 5 : Heures affichées pour un jour
@@ -9374,14 +9393,7 @@ function dayDisplayedHours(dayMs, personId) {
           const eDate = typeof e.date === 'number' ? new Date(e.date * 1000) : new Date(0);
           const edk = [eDate.getFullYear(), String(eDate.getMonth() + 1).padStart(2, '0'), String(eDate.getDate()).padStart(2, '0')].join('-');
           if (edk === dk) {
-            // PHASE 5 : utiliser heures si explicite, sinon heuresPrevues
-            const hasActual = (
-              e.heures !== null &&
-              e.heures !== undefined &&
-              e.heures !== '' &&
-              Number.isFinite(Number(e.heures))
-            );
-            h += effectiveCraDisplayedHours(e);
+            h += effectiveCraDisplayedHoursForDay(e, dayMs, personId);
           }
         }
       }
@@ -9392,13 +9404,7 @@ function dayDisplayedHours(dayMs, personId) {
   // Fallback
   for (const e of S.entries) {
     if (e.membre === personId && sameDay(gristToMs(e.date), dayMs)) {
-      const hasActual = (
-        e.heures !== null &&
-        e.heures !== undefined &&
-        e.heures !== '' &&
-        Number.isFinite(Number(e.heures))
-      );
-      h += effectiveCraDisplayedHours(e);
+      h += effectiveCraDisplayedHoursForDay(e, dayMs, personId);
     }
   }
   return h;
@@ -9418,13 +9424,7 @@ function taskWeekDisplayedHours(taskId, personId) {
       for (const e of entries) {
         const eMs = typeof e.date === 'number' ? e.date * 1000 : 0;
         if (eMs >= weekStartMs && eMs <= weekEndMs) {
-          const hasActual = (
-            e.heures !== null &&
-            e.heures !== undefined &&
-            e.heures !== '' &&
-            Number.isFinite(Number(e.heures))
-          );
-          h += effectiveCraDisplayedHours(e);
+          h += effectiveCraDisplayedHoursForDay(e, eMs, personId);
         }
       }
     }
@@ -9451,13 +9451,7 @@ function weekDisplayedHours(personId) {
         for (const e of entries) {
           const eMs = typeof e.date === 'number' ? e.date * 1000 : 0;
           if (eMs >= weekStartMs && eMs <= weekEndMs) {
-            const hasActual = (
-              e.heures !== null &&
-              e.heures !== undefined &&
-              e.heures !== '' &&
-              Number.isFinite(Number(e.heures))
-            );
-            h += effectiveCraDisplayedHours(e);
+            h += effectiveCraDisplayedHoursForDay(e, eMs, personId);
           }
         }
       }
@@ -9543,6 +9537,7 @@ function cellActualHours(taskId, dayMs, personId) {
  * Heures prévues pour une cellule (optimisé avec index)
  */
 function cellPlannedHours(taskId, dayMs, personId) {
+  if (isForecastBlockedDay(dayMs, personId)) return 0;
   const entries = cellEntries(taskId, dayMs, personId);
   let h = 0;
   for (const e of entries) {
@@ -9587,6 +9582,7 @@ function dayActualHours(dayMs, personId) {
  * Heures prévues pour un jour (optimisé avec index)
  */
 function dayPlannedHours(dayMs, personId) {
+  if (isForecastBlockedDay(dayMs, personId)) return 0;
   const dk = dayKey(dayMs);
   let h = 0;
   
@@ -9597,7 +9593,7 @@ function dayPlannedHours(dayMs, personId) {
           const eDate = typeof e.date === 'number' ? new Date(e.date * 1000) : new Date(0);
           const edk = [eDate.getFullYear(), String(eDate.getMonth() + 1).padStart(2, '0'), String(eDate.getDate()).padStart(2, '0')].join('-');
           if (edk === dk) {
-            h += effectiveCraPlannedHours(e);
+            h += effectiveCraPlannedHoursForDay(e, dayMs, personId);
           }
         }
       }
@@ -9608,7 +9604,7 @@ function dayPlannedHours(dayMs, personId) {
   // Fallback
   for (const e of S.entries) {
     if (e.membre === personId && sameDay(gristToMs(e.date), dayMs)) {
-      h += effectiveCraPlannedHours(e);
+      h += effectiveCraPlannedHoursForDay(e, dayMs, personId);
     }
   }
   return h;
@@ -9660,7 +9656,7 @@ function taskWeekPlannedHours(taskId, personId) {
       for (const e of entries) {
         const eMs = typeof e.date === 'number' ? e.date * 1000 : 0;
         if (eMs >= weekStartMs && eMs <= weekEndMs) {
-          h += effectiveCraPlannedHours(e);
+          h += effectiveCraPlannedHoursForDay(e, eMs, personId);
         }
       }
     }
@@ -9721,7 +9717,7 @@ function weekPlannedHours(personId) {
         for (const e of entries) {
           const eMs = typeof e.date === 'number' ? e.date * 1000 : 0;
           if (eMs >= weekStartMs && eMs <= weekEndMs) {
-            h += effectiveCraPlannedHours(e);
+            h += effectiveCraPlannedHoursForDay(e, eMs, personId);
           }
         }
       }

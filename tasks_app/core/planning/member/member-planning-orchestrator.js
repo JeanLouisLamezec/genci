@@ -160,9 +160,13 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
    * Les TimeEntries prévues ne sont volontairement pas incluses : elles sont le
    * résultat du plan, les inclure provoquerait une replanification en boucle
    * après chaque commit. Les capacités formulées portent déjà la synthèse des
-   * indisponibilités SIRH et prévisionnelles.
+   * indisponibilités SIRH et prévisionnelles. Les jours fériés sont aussi
+   * portés directement par l'empreinte : selon le document, les capacités
+   * peuvent être formulées ou matérialisées avec retard. Un jour férié ne
+   * doit donc jamais dépendre uniquement de leur rafraîchissement pour
+   * invalider une prévision déjà enregistrée.
    */
-  function planningInputFingerprint(memberId, assignments, capacities) {
+  function planningInputFingerprint(memberId, assignments, capacities, holidays) {
     var normalizedMemberId = Number(memberId);
     var activeAssignments = (assignments || []).filter(function(assignment) {
       return Number(assignment && (assignment.membre || assignment.memberId)) === normalizedMemberId &&
@@ -203,13 +207,31 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       };
     }).sort(function(left, right) { return left.date.localeCompare(right.date); });
 
+    var relevantHolidays = (holidays || []).filter(function(holiday) {
+      var date = gristDateToIso(holiday && holiday.date);
+      var active = holiday && holiday.actif !== false && holiday.actif !== 0 &&
+        holiday.actif !== '0' && holiday.actif !== 'false';
+      return active && date && activeAssignments.some(function(assignment) {
+        return date >= assignment.dateDebut && date <= assignment.dateFin;
+      });
+    }).map(function(holiday) {
+      return {
+        date: gristDateToIso(holiday.date) || ''
+      };
+    }).sort(function(left, right) {
+      return left.date.localeCompare(right.date);
+    });
+
     return [
-      'v1',
+      'v2',
       activeAssignments.map(function(assignment) {
         return ['A', assignment.id, assignment.heuresAllouees, assignment.dateDebut, assignment.dateFin, assignment.modeRepartition].join(':');
       }).join('|'),
       relevantCapacities.map(function(capacity) {
         return ['C', capacity.date, capacity.capaciteTheorique, capacity.capaciteDisponible, capacity.disponibiliteRatio].join(':');
+      }).join('|'),
+      relevantHolidays.map(function(holiday) {
+        return ['H', holiday.date].join(':');
       }).join('|')
     ].join('||');
   }
@@ -787,7 +809,8 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
           grist.docApi.fetchTable('MemberDailyCapacities'),
           grist.docApi.fetchTable('MemberPlanningState'),
           grist.docApi.fetchTable('TimeEntries').catch(function() { return null; }),
-          grist.docApi.fetchTable('Feuilles').catch(function() { return null; })
+          grist.docApi.fetchTable('Feuilles').catch(function() { return null; }),
+          grist.docApi.fetchTable('JoursFeries').catch(function() { return null; })
         ]);
       } catch (error) {
         // Un document pas encore migré ne doit jamais déclencher un recalcul
@@ -801,6 +824,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       var assignments = columnarToRows(tables[0]);
       var capacities = columnarToRows(tables[1]);
       var timeEntries = columnarToRows(tables[3]);
+      var holidays = columnarToRows(tables[5]);
       var sheetsById = new Map();
       columnarToRows(tables[4]).forEach(function(sheet) {
         sheetsById.set(Number(sheet.id), normalizeSheetStatus(sheet.statut));
@@ -812,7 +836,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       });
 
       return uniqueMemberIds.map(function(memberId) {
-        var fingerprint = planningInputFingerprint(memberId, assignments, capacities);
+        var fingerprint = planningInputFingerprint(memberId, assignments, capacities, holidays);
         var state = statesByMember.get(memberId) || null;
         var memberAssignments = assignments.filter(function(assignment) {
           return Number(assignment && assignment.membre) === memberId && assignment.actif !== false;
@@ -869,7 +893,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       }
       var rows = planningStateRows(stateTable);
       var existing = rows.find(function(row) { return Number(row.membre) === Number(memberId); }) || null;
-      var fingerprint = planningInputFingerprint(memberId, data.assignments, data.capacities);
+      var fingerprint = planningInputFingerprint(memberId, data.assignments, data.capacities, data.holidays);
       var now = Number(options.nowUnixSeconds);
       if (!Number.isFinite(now)) now = Math.floor(Date.now() / 1000);
       var fields = {

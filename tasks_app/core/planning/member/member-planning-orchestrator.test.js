@@ -123,6 +123,54 @@
       expect(changedAvailability === initial).toBe(false);
     });
 
+    it('invalide le plan lorsqu’un jour férié actif couvre une affectation', function() {
+      var assignment = [{
+        id: 9, membre: 1, heuresAllouees: 14,
+        dateDebut: '2027-01-01', dateFin: '2027-01-31', modeRepartition: 'uniforme', actif: true
+      }];
+      var withoutHoliday = planningInputFingerprint(1, assignment, [], []);
+      var withHoliday = planningInputFingerprint(1, assignment, [], [{
+        id: 2, date: '2027-01-01', libelle: 'Jour de l’an', actif: true
+      }]);
+      var withRenamedHoliday = planningInputFingerprint(1, assignment, [], [{
+        id: 2, date: '2027-01-01', libelle: 'Nouvel intitulé', actif: true
+      }]);
+
+      expect(withHoliday === withoutHoliday).toBe(false);
+      expect(withRenamedHoliday).toBe(withHoliday);
+    });
+
+    it('signale un plan périmé lorsqu’un jour férié a été ajouté après son calcul', async function() {
+      var assignments = {
+        id: [9], membre: [1], tache: [20], heuresAllouees: [14],
+        dateDebut: ['2027-01-01'], dateFin: ['2027-01-31'],
+        modeRepartition: ['uniforme'], actif: [true]
+      };
+      var fingerprintBeforeHoliday = planningInputFingerprint(1, [{
+        id: 9, membre: 1, heuresAllouees: 14,
+        dateDebut: '2027-01-01', dateFin: '2027-01-31', modeRepartition: 'uniforme', actif: true
+      }], [], []);
+      var mockGrist = { docApi: {
+        fetchTable: function(table) {
+          var data = {
+            TaskAssignments: assignments,
+            MemberDailyCapacities: { id: [] },
+            MemberPlanningState: { id: [1], membre: [1], inputFingerprint: [fingerprintBeforeHoliday], status: ['idle'] },
+            TimeEntries: { id: [] },
+            Feuilles: { id: [] },
+            JoursFeries: { id: [2], date: ['2027-01-01'], libelle: ['Jour de l’an'], actif: [true] }
+          };
+          return Promise.resolve(data[table] || { id: [] });
+        },
+        applyUserActions: function() { return Promise.resolve({}); }
+      }};
+
+      var status = (await createMemberPlanningOrchestrator(mockGrist)
+        .loadPlanningSyncStatus([1], { todayIso: '2026-12-17' }))[0];
+
+      expect(status.stale).toBe(true);
+    });
+
     it('rattache une ancienne prévision uniquement si son affectation active est unique', function() {
       var entries = [
         { id: 1, taskId: 20, date: '2027-02-08', plannedHours: 7, actualHours: null, feuille: null },
