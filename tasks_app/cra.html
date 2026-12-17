@@ -9746,6 +9746,30 @@ function isCraTimeTrackableEntry(entry) {
   return !task || isCraTimeTrackableTask(task);
 }
 
+// Une ligne du CRA n'a d'intérêt que si elle porte déjà une donnée sur la
+// semaine (réalisé ou prévision à consulter) ou si l'utilisateur peut y
+// saisir du temps. Jusqu'ici, la grille partait de toutes les tâches
+// historiquement affectées à la personne : une affectation échue ou future
+// produisait donc une ligne vide dont chaque tentative de saisie était ensuite
+// refusée par le contrôleur.
+function taskHasCraEntryDuringWeek(taskId, personId) {
+  return weekDaysArr.some(dayMs => cellEntries(taskId, dayMs, personId).length > 0);
+}
+
+function taskIsCraEditableDuringWeek(taskId, personId) {
+  return weekDaysArr.some(dayMs => {
+    // Une absence ou un jour férié à la journée entière ne permet aucune
+    // saisie. Les jours ouvrés restants conservent normalement la ligne.
+    if (dayAvailabilityInfo(dayMs, personId).isFullDay) return false;
+    return Boolean(activeAssignmentForCraCell(taskId, dayMs, personId));
+  });
+}
+
+function shouldDisplayCraTask(taskId, personId) {
+  return taskHasCraEntryDuringWeek(taskId, personId) ||
+    taskIsCraEditableDuringWeek(taskId, personId);
+}
+
 function gridTasksForPerson(personId) {
   const ids = new Set();
   
@@ -9805,7 +9829,9 @@ function gridTasksForPerson(personId) {
       return S.indexes.taskById.get(id);
     }
     return S.tasks.find(t => t.id === id);
-  }).filter(Boolean).filter(isCraTimeTrackableTask);
+  }).filter(Boolean)
+    .filter(isCraTimeTrackableTask)
+    .filter(task => shouldDisplayCraTask(task.id, personId));
   
   // Appliquer les filtres project, programme, task
   return S.filterSync.filterCraTasks(candidateTasks, S.filters, S.projects);
