@@ -9752,12 +9752,12 @@ function isCraTimeTrackableEntry(entry) {
 // historiquement affectées à la personne : une affectation échue ou future
 // produisait donc une ligne vide dont chaque tentative de saisie était ensuite
 // refusée par le contrôleur.
-function taskHasCraEntryDuringWeek(taskId, personId) {
-  return weekDaysArr.some(dayMs => cellEntries(taskId, dayMs, personId).length > 0);
+function taskHasCraEntryDuringWeek(taskId, personId, days) {
+  return days.some(dayMs => cellEntries(taskId, dayMs, personId).length > 0);
 }
 
-function taskIsCraEditableDuringWeek(taskId, personId) {
-  return weekDaysArr.some(dayMs => {
+function taskIsCraEditableDuringWeek(taskId, personId, days) {
+  return days.some(dayMs => {
     // Une absence ou un jour férié à la journée entière ne permet aucune
     // saisie. Les jours ouvrés restants conservent normalement la ligne.
     if (dayAvailabilityInfo(dayMs, personId).isFullDay) return false;
@@ -9765,12 +9765,13 @@ function taskIsCraEditableDuringWeek(taskId, personId) {
   });
 }
 
-function shouldDisplayCraTask(taskId, personId) {
-  return taskHasCraEntryDuringWeek(taskId, personId) ||
-    taskIsCraEditableDuringWeek(taskId, personId);
+function shouldDisplayCraTask(taskId, personId, days) {
+  return taskHasCraEntryDuringWeek(taskId, personId, days) ||
+    taskIsCraEditableDuringWeek(taskId, personId, days);
 }
 
 function gridTasksForPerson(personId) {
+  const days = weekDays();
   const ids = new Set();
   
   // Tâches assignées à cette personne (via index)
@@ -9831,7 +9832,7 @@ function gridTasksForPerson(personId) {
     return S.tasks.find(t => t.id === id);
   }).filter(Boolean)
     .filter(isCraTimeTrackableTask)
-    .filter(task => shouldDisplayCraTask(task.id, personId));
+    .filter(task => shouldDisplayCraTask(task.id, personId, days));
   
   // Appliquer les filtres project, programme, task
   return S.filterSync.filterCraTasks(candidateTasks, S.filters, S.projects);
