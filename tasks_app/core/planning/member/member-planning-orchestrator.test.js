@@ -59,6 +59,43 @@
       expect(orchestrator.replanTasks).toBeDefined();
       expect(orchestrator.loadPlanningSyncStatus).toBeDefined();
       expect(orchestrator.reconcilePunctualForecastEntries).toBeDefined();
+      expect(orchestrator.reconcileLegacyTechnicalZeroActuals).toBeDefined();
+    });
+
+    it('normalise uniquement les zéros techniques hérités dans un brouillon', async function() {
+      var appliedActions = [];
+      var tables = {
+        Team: { id: [1], nom: ['Cochard'], capaciteHebdo: [40] },
+        TaskAssignments: { id: [], membre: [] },
+        Tasks: { id: [] },
+        TimeEntries: {
+          id: [115, 116], membre: [1, 1], heures: [0, 0], heuresPrevues: [0, 0],
+          feuille: [77, 77], revisionPlan: [0, 1], description: [null, null], imputation: [null, null]
+        },
+        Feuilles: { id: [77], statut: ['brouillon'], membre: [1], semaine: [null] },
+        Disponibilites: { id: [] },
+        MemberDailyCapacities: { id: [] },
+        JoursFeries: { id: [] },
+        TaskFlowSettings: { id: [] }
+      };
+      var mockGrist = {
+        docApi: {
+          fetchTable: function(table) { return Promise.resolve(tables[table] || { id: [] }); },
+          applyUserActions: function(actions) {
+            appliedActions = actions;
+            return Promise.resolve({ retValues: actions.map(function() { return null; }) });
+          }
+        }
+      };
+
+      var result = await createMemberPlanningOrchestrator(mockGrist)
+        .reconcileLegacyTechnicalZeroActuals(1);
+
+      expect(result.success).toBe(true);
+      expect(result.normalizedEntryIds).toEqual([115]);
+      expect(appliedActions).toEqual([
+        ['UpdateRecord', 'TimeEntries', 115, { heures: null }]
+      ]);
     });
     
     it('PreviewMember retourne un résultat structuré', async function() {

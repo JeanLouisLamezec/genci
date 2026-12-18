@@ -7587,6 +7587,57 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
         };
       }
     }
+
+    /**
+     * Corrige les marqueurs techniques laissés par les anciennes versions du
+     * planificateur. Elles écrivaient parfois `heures = 0` pour une ligne de
+     * prévision vide dans une feuille encore brouillon. Un zéro déclaré reste
+     * bien du réalisé : cette réconciliation n'agit que si tous les indices
+     * techniques concordent (prévu 0, révision 0, pas de métadonnée, brouillon).
+     */
+    async function reconcileLegacyTechnicalZeroActuals(memberId, options) {
+      options = options || {};
+      if (!memberId) {
+        return { success: false, code: 'MISSING_MEMBER_ID', message: 'memberId est requis' };
+      }
+
+      try {
+        var data = await loadMemberData(memberId);
+        var candidates = data.timeEntries.filter(function(entry) {
+          if (!entry || Number(entry.actualHours) !== 0 || Number(entry.plannedHours || 0) !== 0) {
+            return false;
+          }
+          if (Number(entry.revisionPlan || 0) !== 0 || !entry.feuille || entry.sheetStatus !== 'draft') {
+            return false;
+          }
+          return !(entry.description && String(entry.description).trim()) &&
+            !(entry.imputation && String(entry.imputation).trim());
+        });
+        var actions = candidates.map(function(entry) {
+          return ['UpdateRecord', 'TimeEntries', entry.id, { heures: null }];
+        });
+        var result = {
+          success: true,
+          memberId: Number(memberId),
+          dryRun: options.dryRun === true,
+          actions: actions,
+          normalizedEntryIds: candidates.map(function(entry) { return entry.id; })
+        };
+        if (!result.dryRun && actions.length) {
+          await grist.docApi.applyUserActions(actions);
+        }
+        return result;
+      } catch (error) {
+        log('Erreur normalisation des zéros techniques: ' + error.message);
+        return {
+          success: false,
+          memberId: Number(memberId),
+          code: 'TECHNICAL_ZERO_RECONCILIATION_ERROR',
+          message: error.message,
+          canRetry: true
+        };
+      }
+    }
     
     /**
      * API PUBLIQUE LOT 2 : Replanifie un membre après un changement de disponibilité
@@ -7800,6 +7851,7 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
       replanTasks: replanTasks,
       replanMemberAfterAvailabilityChange: replanMemberAfterAvailabilityChange,
       reconcilePunctualForecastEntries: reconcilePunctualForecastEntries,
+      reconcileLegacyTechnicalZeroActuals: reconcileLegacyTechnicalZeroActuals,
       loadMemberData: loadMemberData,
       loadPlanningSyncStatus: loadPlanningSyncStatus,
       createCapacityRegistry: createCapacityRegistry
@@ -7839,6 +7891,10 @@ var usesFormulaDrivenCapacity = CapacityService.usesFormulaDrivenCapacity;
     window.reconcilePunctualForecastEntries = function(grist, memberId, options) {
       var orchestrator = createMemberPlanningOrchestrator(grist);
       return orchestrator.reconcilePunctualForecastEntries(memberId, options);
+    };
+    window.reconcileLegacyTechnicalZeroActuals = function(grist, memberId, options) {
+      var orchestrator = createMemberPlanningOrchestrator(grist);
+      return orchestrator.reconcileLegacyTechnicalZeroActuals(memberId, options);
     };
   }
 
@@ -8224,6 +8280,25 @@ if (typeof window !== 'undefined') window.TaskFlowAvailabilityReplan = api;
                 log('Traitement membre ' + memberId + ' (' + memberAssigns.length + ' affectations)');
 
                 try {
+                    // Les anciennes projections pouvaient contenir un zéro
+                    // technique assimilé à tort à du réalisé. Le normaliser
+                    // avant le moindre preview évite de conserver une ligne
+                    // protégée qui n'a jamais été saisie par l'agent.
+                    if (typeof orchestrator.reconcileLegacyTechnicalZeroActuals === 'function') {
+                        var technicalZeroCleanup = await orchestrator.reconcileLegacyTechnicalZeroActuals(memberId);
+                        if (!technicalZeroCleanup || !technicalZeroCleanup.success) {
+                            log('Normalisation des zéros techniques échouée pour membre ' + memberId);
+                            results.push({
+                                memberId: memberId,
+                                status: 'failed',
+                                code: technicalZeroCleanup && technicalZeroCleanup.code || 'TECHNICAL_ZERO_RECONCILIATION_ERROR',
+                                diagnostics: []
+                            });
+                            failedMemberIds.push(memberId);
+                            continue;
+                        }
+                    }
+
                     // Le Plan projette les affectations ponctuelles à la
                     // volée. Lorsqu'une affectation passe d'un mode uniforme
                     // à ponctuel, les anciennes prévisions matérialisées

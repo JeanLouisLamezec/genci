@@ -155,7 +155,8 @@
          * - description/imputation non vide → PROTÉGÉ
          * - heures invalide → CONFLIT
          * 
-         * @param {Object} entry - TimeEntry avec id, heures, feuille, affectation, tache, membre, description, imputation
+         * @param {Object} entry - TimeEntry avec id, heures, heuresPrevues, revisionPlan,
+         *   feuille, affectation, tache, membre, description, imputation
          * @param {Object} sheetsById - Map { sheetId: { statut } }
          * @param {Object} [options] - Options : requireAssignment (défaut true), allowLegacy (défaut false)
          * @returns {{ status: 'MUTABLE' | 'PROTECTED' | 'CONFLICT', reason?: string, entryId: number }}
@@ -177,6 +178,20 @@
                         entryId: entry.id
                     };
                 }
+            }
+
+            // Certaines anciennes projections ont été créées avec `heures = 0`
+            // au lieu de `null`. Ce n'est pas un zéro déclaré : la ligne ne porte
+            // aucune charge prévisionnelle, aucune métadonnée de saisie, a la
+            // révision technique initiale et reste dans un brouillon/rejeté.
+            // Le cas est volontairement très étroit afin de ne jamais rendre
+            // modifiable un vrai zéro saisi par un agent.
+            if (isLegacyTechnicalDraftZero(entry, sheetsById)) {
+                return {
+                    status: 'MUTABLE',
+                    reason: 'LEGACY_TECHNICAL_DRAFT_ZERO',
+                    entryId: entry.id
+                };
             }
             
             // PHASE A.5 : description/imputation → PROTÉGÉ
@@ -269,6 +284,32 @@
                 entryId: entry.id
             };
         }
+
+        function isLegacyTechnicalDraftZero(entry, sheetsById) {
+            if (entry.heures === null || entry.heures === undefined || entry.heures === '' ||
+                Number(entry.heures) !== 0 || Number(entry.heuresPrevues || 0) !== 0) {
+                return false;
+            }
+
+            if (Number(entry.revisionPlan || 0) !== 0) {
+                return false;
+            }
+
+            if ((entry.description && String(entry.description).trim() !== '') ||
+                (entry.imputation && String(entry.imputation).trim() !== '')) {
+                return false;
+            }
+
+            var sheetId = entry.feuille;
+            var sheet = sheetId != null && sheetId !== 0 ? sheetsById[sheetId] : null;
+            if (!sheet || sheet.statut === null || sheet.statut === undefined || sheet.statut === '') {
+                return false;
+            }
+
+            var status = String(sheet.statut).trim().toLowerCase();
+            return status === 'brouillon' || status === 'rejete' ||
+                status === 'draft' || status === 'rejected';
+        }
         
         /**
          * Charge les feuilles et retourne une map par ID
@@ -331,6 +372,8 @@
                     entries.push({
                         id: timeEntriesTable.id[i],
                         heures: (timeEntriesTable.heures && timeEntriesTable.heures[i] !== undefined) ? timeEntriesTable.heures[i] : null,
+                        heuresPrevues: (timeEntriesTable.heuresPrevues && timeEntriesTable.heuresPrevues[i] !== undefined) ? timeEntriesTable.heuresPrevues[i] : null,
+                        revisionPlan: (timeEntriesTable.revisionPlan && timeEntriesTable.revisionPlan[i] !== undefined) ? timeEntriesTable.revisionPlan[i] : null,
                         feuille: (timeEntriesTable.feuille && timeEntriesTable.feuille[i] !== undefined) ? timeEntriesTable.feuille[i] : null,
                         affectation: affectationId,
                         tache: tacheId,
@@ -1390,6 +1433,8 @@
                             var entry = {
                                 id: timeEntriesTable.id[m],
                                 heures: (timeEntriesTable.heures && timeEntriesTable.heures[m] !== undefined) ? timeEntriesTable.heures[m] : null,
+                                heuresPrevues: (timeEntriesTable.heuresPrevues && timeEntriesTable.heuresPrevues[m] !== undefined) ? timeEntriesTable.heuresPrevues[m] : null,
+                                revisionPlan: (timeEntriesTable.revisionPlan && timeEntriesTable.revisionPlan[m] !== undefined) ? timeEntriesTable.revisionPlan[m] : null,
                                 feuille: (timeEntriesTable.feuille && timeEntriesTable.feuille[m] !== undefined) ? timeEntriesTable.feuille[m] : null,
                                 affectation: affectationId,
                                 tache: tacheId,
@@ -1764,7 +1809,9 @@
             _helpers: {
                 normalizeAssigneeIds: normalizeAssigneeIds,
                 normalizeCharges: normalizeCharges,
-                assignmentsRequiringMaterializedPlanning: assignmentsRequiringMaterializedPlanning
+                assignmentsRequiringMaterializedPlanning: assignmentsRequiringMaterializedPlanning,
+                classifyTimeEntry: classifyTimeEntry,
+                isLegacyTechnicalDraftZero: isLegacyTechnicalDraftZero
             }
         };
     }

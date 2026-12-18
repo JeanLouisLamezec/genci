@@ -168,6 +168,25 @@
                 log('Traitement membre ' + memberId + ' (' + memberAssigns.length + ' affectations)');
 
                 try {
+                    // Les anciennes projections pouvaient contenir un zéro
+                    // technique assimilé à tort à du réalisé. Le normaliser
+                    // avant le moindre preview évite de conserver une ligne
+                    // protégée qui n'a jamais été saisie par l'agent.
+                    if (typeof orchestrator.reconcileLegacyTechnicalZeroActuals === 'function') {
+                        var technicalZeroCleanup = await orchestrator.reconcileLegacyTechnicalZeroActuals(memberId);
+                        if (!technicalZeroCleanup || !technicalZeroCleanup.success) {
+                            log('Normalisation des zéros techniques échouée pour membre ' + memberId);
+                            results.push({
+                                memberId: memberId,
+                                status: 'failed',
+                                code: technicalZeroCleanup && technicalZeroCleanup.code || 'TECHNICAL_ZERO_RECONCILIATION_ERROR',
+                                diagnostics: []
+                            });
+                            failedMemberIds.push(memberId);
+                            continue;
+                        }
+                    }
+
                     // Le Plan projette les affectations ponctuelles à la
                     // volée. Lorsqu'une affectation passe d'un mode uniforme
                     // à ponctuel, les anciennes prévisions matérialisées
